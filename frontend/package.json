@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@preact/signals": "^2.11.4",
-    "maplibre-gl": "^6.19.0",
+    "maplibre-gl": "^6.20.0",
     "preact": "^11.2.0"
   },
   "devDependencies": {
