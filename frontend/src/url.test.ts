@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeCalendar } from "./data/dates";
 import type { Manifest } from "./data/types";
-import { formatLink, parseLink, parseView, type LinkState } from "./url";
+import { MAX_POLYGON_POINTS, MAX_STREET_LENGTH, formatLink, parseLink, parseView, type LinkState } from "./url";
 
 const manifest = {
   epoch: "2021-01-01",
@@ -90,6 +90,14 @@ describe("shareable link", () => {
     expect(link).toEqual({});
     // An area that is not in the data, and offense codes that are not, match nothing.
     expect(parseLink("a=npu:Z&o=99X", manifest, cal)).toEqual({ offenses: [] });
+  });
+
+  it("drops a polygon or street too large to be real", () => {
+    const ring = (n: number) => Array.from({ length: n }, (_, i) => `${-84.4 + i * 1e-5},33.7`).join(";");
+    expect(parseLink(`p=${ring(MAX_POLYGON_POINTS)}`, manifest, cal).polygon).toHaveLength(MAX_POLYGON_POINTS);
+    expect(parseLink(`p=${ring(MAX_POLYGON_POINTS + 1)}`, manifest, cal)).toEqual({});
+    expect(parseLink(`s=${"A".repeat(MAX_STREET_LENGTH)}`, manifest, cal).street).toHaveLength(MAX_STREET_LENGTH);
+    expect(parseLink(`s=${"A".repeat(MAX_STREET_LENGTH + 1)}`, manifest, cal)).toEqual({});
   });
 
   it("finds an area whose name has a colon in it", () => {

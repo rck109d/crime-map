@@ -78,6 +78,14 @@ export function parseView(hash: string): MapPosition | null {
   return v && v.length === 3 && v.every(Number.isFinite) ? { lat: v[0], lng: v[1], zoom: v[2] } : null;
 }
 
+/**
+ * Limits on what a link may carry. Drawing takes a tap per vertex, so no real
+ * area comes near these; they stop a crafted link from freezing the page,
+ * since every incident is tested against the polygon.
+ */
+export const MAX_POLYGON_POINTS = 500;
+export const MAX_STREET_LENGTH = 200;
+
 export function parseLink(hash: string, m: Manifest, cal: Calendar): ParsedLink {
   const q = params(hash);
   const link: ParsedLink = {};
@@ -97,12 +105,12 @@ export function parseLink(hash: string, m: Manifest, cal: Calendar): ParsedLink 
     }
   }
   const p = q.get("p");
-  if (p) {
+  if (p && p.split(";", MAX_POLYGON_POINTS + 1).length <= MAX_POLYGON_POINTS) {
     const ring = p.split(";").map((pair) => pair.split(",").map(Number) as LngLat);
     if (ring.length >= 3 && ring.every((c) => c.length === 2 && c.every(Number.isFinite))) link.polygon = ring;
   }
   const s = q.get("s");
-  if (s) link.street = s;
+  if (s && s.length <= MAX_STREET_LENGTH) link.street = s;
   if (q.get("f") === "1") link.firearm = true;
   if (q.get("fv") === "1") link.family = true;
   if (q.get("p1") === "1") link.part1 = true;

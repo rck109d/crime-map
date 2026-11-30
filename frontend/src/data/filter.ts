@@ -207,7 +207,11 @@ export function rowsAtAddress(points: Points, s: Summary, address: number, limit
   return out;
 }
 
-/** Visible rows within `radius` (quantized units, per axis scale) of a position, nearest first. */
+/**
+ * Visible rows within `radius` (quantized units, per axis scale) of a position,
+ * newest first. Not nearest first: over a long range APD's re-geocoding puts one
+ * address at several nearby positions, and ordering by spot would jump between years.
+ */
 export function nearby(
   points: Points,
   s: Summary,
@@ -217,17 +221,15 @@ export function nearby(
   radiusY: number,
   limit = 500,
 ): number[] {
-  const hits: { i: number; d: number }[] = [];
-  for (let i = s.i0; i < s.i1; i++) {
+  const out: number[] = [];
+  // Rows are in report-date order, so walking back from the end is newest first.
+  for (let i = s.i1 - 1; i >= s.i0 && out.length < limit; i--) {
     if (s.style[i] === HIDDEN) continue;
     const px = points.x[i];
     if (px === NO_COORD) continue;
     const dx = (px - cx) / radiusX;
     const dy = (points.y[i] - cy) / radiusY;
-    const d = dx * dx + dy * dy;
-    if (d <= 1) hits.push({ i, d });
+    if (dx * dx + dy * dy <= 1) out.push(i);
   }
-  // Nearest spot first; within one spot, newest first.
-  hits.sort((a, b) => a.d - b.d || b.i - a.i);
-  return hits.slice(0, limit).map((h) => h.i);
+  return out;
 }

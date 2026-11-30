@@ -20,3 +20,6 @@ node_modules/
 frontend/dist/
 # Derived from data/ by `crimemap build-site`; rebuilt on every deploy
 frontend/public/data/
+
+# Pre-2021 source dumps kept locally for reference; not part of the archive
+old_data/

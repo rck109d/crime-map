@@ -227,9 +227,9 @@ describe("summarize", () => {
     expect(rowsAtAddress(points, recent, 70000)).toEqual([4]);
   });
 
-  it("finds rows near a tap, nearest spot first and newest first within it", () => {
+  it("finds rows near a tap, newest first wherever they sit within it", () => {
     const s = summarize(points, all, sizes);
-    expect(nearby(points, s, 101, 101, 30, 30)).toEqual([1, 0, 4]);
+    expect(nearby(points, s, 101, 101, 30, 30)).toEqual([4, 1, 0]);
     expect(nearby(points, s, 20000, 20000, 30, 30)).toEqual([]);
   });
 });
