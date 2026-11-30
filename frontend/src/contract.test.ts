@@ -52,7 +52,10 @@ function checkSite(dir: string, { everyMonth }: { everyMonth: boolean }) {
       expect(year.months.reduce((n, mo) => n + mo.count, 0)).toBe(year.count);
       expect(cal.year(cols.day[0])).toBe(year.year);
       expect(cal.year(cols.day[cols.count - 1])).toBe(year.year);
-      for (let i = 1; i < cols.count; i++) expect(cols.day[i]).toBeGreaterThanOrEqual(cols.day[i - 1]);
+      // One assertion for the whole column: an expect per row is millions of calls on the real archive.
+      let unsorted = -1;
+      for (let i = 1; i < cols.count && unsorted < 0; i++) if (cols.day[i] < cols.day[i - 1]) unsorted = i;
+      expect(unsorted, `${year.year}: first row out of day order`).toBe(-1);
       // Every dictionary index points into the manifest's dictionaries.
       expect(maxOf(cols.offense)).toBeLessThan(m.offenses.length);
       expect(maxOf(cols.nhood)).toBeLessThan(m.nhoods.length);
@@ -131,6 +134,7 @@ describe("golden site", () => {
 });
 
 const real = realSiteDir();
-describe.runIf(real)(`real site build (${real})`, () => {
+// The real archive is decades of incidents: give its checks room on a slow CI runner.
+describe.runIf(real)(`real site build (${real})`, { timeout: 60_000 }, () => {
   checkSite(real!, { everyMonth: false });
 });
