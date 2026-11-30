@@ -408,14 +408,22 @@ describe("calendar", () => {
   });
   it("chooses axis ticks that fit the span", () => {
     const cal = makeCalendar("2021-01-01");
-    const week = dateTicks(0, 7, cal, 4);
+    const week = dateTicks(0, 7, cal, 240);
     expect(week.map((t) => t.label)).toEqual(["Jan 1", "Jan 3", "Jan 5", "Jan 7"]);
-    const quarter = dateTicks(cal.dayOf("2026-08-25"), 90, cal, 4);
+    const quarter = dateTicks(cal.dayOf("2026-08-25"), 90, cal, 240);
     expect(quarter.map((t) => t.label)).toEqual(["Sep", "Oct", "Nov"]);
-    const years = dateTicks(0, cal.dayOf("2026-11-22") + 1, cal, 5);
+    const years = dateTicks(0, cal.dayOf("2026-11-22") + 1, cal, 150);
     expect(years.map((t) => t.label)).toEqual(["2022", "2024", "2026"]);
-    const twoYears = dateTicks(cal.dayOf("2025-01-01"), 690, cal, 5);
+    const twoYears = dateTicks(cal.dayOf("2025-01-01"), 690, cal, 300);
     expect(twoYears.map((t) => t.label)).toEqual(["Jan ’25", "Jul", "Jan ’26", "Jul"]);
+    // Thirty years: full years when they fit; otherwise "’05" keeps the step from widening to a decade.
+    const since1997 = cal.dayOf("2026-11-29") - cal.dayOf("1997-01-01") + 1;
+    const phone = dateTicks(cal.dayOf("1997-01-01"), since1997, cal, 214);
+    expect(phone.map((t) => t.label)).toEqual(["’00", "’05", "’10", "’15", "’20", "’25"]);
+    const wide = dateTicks(cal.dayOf("1997-01-01"), since1997, cal, 300);
+    expect(wide.map((t) => t.label)).toEqual(["2000", "2005", "2010", "2015", "2020", "2025"]);
+    const cramped = dateTicks(cal.dayOf("1997-01-01"), since1997, cal, 100);
+    expect(cramped.map((t) => t.label)).toEqual(["’00", "’10", "’20"]);
     for (const set of [week, quarter, years, twoYears]) expect(set.length).toBeLessThanOrEqual(5);
   });
 });

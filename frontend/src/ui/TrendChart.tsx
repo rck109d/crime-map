@@ -10,7 +10,7 @@ import { useWidth } from "./hooks";
 import { ChartIcon, TableIcon } from "./icons";
 
 const HEIGHT = 232;
-const PAD = { top: 12, right: 78, bottom: 26, left: 38 };
+const PAD = { top: 12, right: 20, bottom: 26, left: 38 };
 const SMOOTHING_CHOICES = [
   { value: -1, label: "Auto" },
   { value: 0, label: "Off" },
@@ -92,21 +92,7 @@ export function TrendChart() {
     const yMax = yTicks[yTicks.length - 1];
     const x = (d: number) => PAD.left + (d / (days - 1)) * plotW;
     const y = (v: number) => PAD.top + plotH - (v / yMax) * plotH;
-    const xTicks = dateTicks(range.d0, days, cal, Math.floor(plotW / 58));
-
-    // End labels: keep the legend for any that would collide rather than nudging them apart.
-    const ends = series
-      .filter((sr) => !Number.isNaN(sr.values[days - 1]))
-      .map((sr) => ({ group: sr.group, y: y(sr.values[days - 1]) }))
-      .sort((a, b) => a.y - b.y);
-    const labelled = new Set<number>();
-    let lastY = -Infinity;
-    for (const e of ends) {
-      if (e.y - lastY >= 13) {
-        labelled.add(e.group);
-        lastY = e.y;
-      }
-    }
+    const xTicks = dateTicks(range.d0, days, cal, plotW);
 
     const move = (clientX: number, target: Element) => {
       const box = target.getBoundingClientRect();
@@ -177,14 +163,6 @@ export function TrendChart() {
               }
               return <path key={sr.group} d={d} fill="none" stroke={colors[sr.group]} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />;
             })}
-            {series.map(
-              (sr) =>
-                labelled.has(sr.group) && (
-                  <text key={sr.group} class="end-label" x={PAD.left + plotW + 8} y={y(sr.values[days - 1])} dy="0.32em">
-                    {GROUP_LABELS[sr.group]}
-                  </text>
-                ),
-            )}
             {hover !== null && (
               <g>
                 <line class="crosshair" x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={PAD.top + plotH} />

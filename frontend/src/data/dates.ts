@@ -64,10 +64,19 @@ export interface Tick {
   label: string;
 }
 
-/** Date ticks that suit the span: days for short ranges, months or years for long ones. */
-export function dateTicks(d0: number, days: number, cal: Calendar, maxLabels: number): Tick[] {
+// Horizontal room each kind of label needs, in px, gap included.
+const DATE_LABEL_PX = 58; // "Jan 25", "Jan ’25"
+const YEAR_LABEL_PX = 42; // "2025"
+const SHORT_YEAR_LABEL_PX = 30; // "’25"
+
+/**
+ * Date ticks that suit the span and a plot `width` px wide: days for short ranges, months or years for long
+ * ones. Years shorten to "’25" when that lets a closer step fit (the data never spans a century).
+ */
+export function dateTicks(d0: number, days: number, cal: Calendar, width: number): Tick[] {
   const ticks: Tick[] = [];
-  const limit = Math.max(2, maxLabels);
+  const fit = (px: number) => Math.max(2, Math.floor(width / px));
+  const limit = fit(DATE_LABEL_PX);
   if (days <= 62) {
     const step = [1, 2, 7, 14, 28].find((s) => days / s <= limit) ?? 28;
     for (let d = 0; d < days; d += step) ticks.push({ day: d, label: formatShort(cal.date(d0 + d)) });
@@ -78,15 +87,32 @@ export function dateTicks(d0: number, days: number, cal: Calendar, maxLabels: nu
     const date = cal.date(d0 + d);
     if (date.getUTCDate() === 1) months.push({ day: d, date });
   }
-  const stride = [1, 2, 3, 6, 12, 24].find((s) => months.length / s <= limit) ?? 24;
-  for (const m of months) {
+  // Strides in months; past a year they step through round numbers of years so decades stay legible.
+  const pick = (stride: number) =>
+    months.filter((m) => {
+      if (m.date.getUTCMonth() % Math.min(stride, 12) !== 0) return false;
+      return stride <= 12 || m.date.getUTCFullYear() % (stride / 12) === 0;
+    });
+  const strides = [1, 2, 3, 6, 12, 24, 60, 120, 240, 600];
+  let stride = strides[strides.length - 1];
+  let chosen = pick(stride);
+  let short = true;
+  for (const s of strides) {
+    const set = pick(s);
+    if (s < 12 ? set.length <= limit : set.length <= fit(SHORT_YEAR_LABEL_PX)) {
+      stride = s;
+      chosen = set;
+      short = s >= 12 && set.length > fit(YEAR_LABEL_PX);
+      break;
+    }
+  }
+  for (const m of chosen) {
     const month = m.date.getUTCMonth();
-    if (month % Math.min(stride, 12) !== 0) continue;
-    if (stride > 12 && m.date.getUTCFullYear() % (stride / 12) !== 0) continue;
     const year = String(m.date.getUTCFullYear());
+    const yy = `’${year.slice(2)}`;
     ticks.push({
       day: m.day,
-      label: stride >= 12 ? year : month === 0 ? `${formatMonth(m.date)} ’${year.slice(2)}` : formatMonth(m.date),
+      label: stride >= 12 ? (short ? yy : year) : month === 0 ? `${formatMonth(m.date)} ${yy}` : formatMonth(m.date),
     });
   }
   return ticks;
