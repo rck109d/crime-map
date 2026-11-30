@@ -3,7 +3,6 @@ import { formatLong, formatMinute, formatShort, formatWeekday } from "../data/da
 import { HIDDEN } from "../data/filter";
 import { locate } from "../data/format";
 import { groupByIncident } from "../data/incidents";
-import { loadDetail, loadSearchIndex } from "../data/load";
 import { displayName, streetFilter } from "../data/search";
 import { FLAG_FAMILY, FLAG_FIREARM, NO_COORD, UNKNOWN_MINUTE, type MonthDetail } from "../data/types";
 import { mapApi, PLACE_METERS } from "../map/MapView";
@@ -13,8 +12,10 @@ import {
   clearFilters,
   geo,
   manifest,
+  monthDetail,
   points,
   resolvePreset,
+  searchIndex,
   selection,
   setRange,
   street,
@@ -117,7 +118,7 @@ export function SelectionList() {
     let live = true;
     for (const month of months) {
       if (details.has(month)) continue;
-      loadDetail(m, month).then(
+      monthDetail(month).then(
         (d) => live && setDetails((prev) => new Map(prev).set(month, d)),
         () => live && setFailed(true),
       );
@@ -143,7 +144,7 @@ export function SelectionList() {
   const openStreet = async (name: string) => {
     setStreetState("loading");
     try {
-      const found = streetFilter(await loadSearchIndex(m), name);
+      const found = streetFilter(await searchIndex(), name);
       if (!found) return setStreetState("failed");
       setStreetState("idle");
       street.value = found; // every count changes, which also closes this list

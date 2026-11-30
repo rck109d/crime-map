@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import changes as changelog
 from .arcgis import DEFAULT_LAYER_URL, ArcGISError, Layer, range_where, utc_literal
+from .historical import LAYERS as HISTORICAL_LAYERS
 from .historical import load_historical
 from .records import ATLANTA, SANE_EARLIEST, normalize
 from .site import build_site
@@ -48,11 +49,16 @@ def parse_date(text: str) -> date:
         raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {text!r}") from exc
 
 
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
 def add_data_dir(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(os.environ.get("CRIMEMAP_DATA_DIR", DEFAULT_DATA_DIR)),
+        default=_env_path("CRIMEMAP_DATA_DIR") or DEFAULT_DATA_DIR,
         help="the archive's data/ directory (default: $CRIMEMAP_DATA_DIR, else the repo's data/)",
     )
 
@@ -90,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="write a one-line description of the change (for commit messages)",
     )
+    load.add_argument(
+        "--step-summary",
+        type=Path,
+        default=_env_path("GITHUB_STEP_SUMMARY"),
+        help="append a Markdown table of the change here (default: $GITHUB_STEP_SUMMARY)",
+    )
     site = sub.add_parser("build-site", help="derive the web map's data files from the archive")
     add_data_dir(site)
     site.add_argument(
@@ -106,7 +118,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+LayerFactory = Callable[[str], Layer]
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    make_layer: LayerFactory = Layer,
+    now: datetime | None = None,
+    sleep: Callable[[float], None] = time_module.sleep,
+) -> int:
+    """Run one command. The keyword arguments are the program's only ways to
+    reach the network and the clock; tests replace them."""
     args = build_parser().parse_args(argv)
     if args.command == "build-site":
         manifest = build_site(args.data_dir, args.out)
@@ -117,13 +140,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "load-historical":
-        counts = load_historical(args.data_dir)
+        layers = {name: make_layer(url) for name, url in HISTORICAL_LAYERS.items()}
+        counts = load_historical(args.data_dir, layers)
         print(
             f"Loaded {counts['rows']} historical records into {counts['months']} files "
             f"({counts['duplicates']} duplicates dropped, {counts['unmapped']} without an offense)"
         )
         return 0
-    return load(args)
+    return load(args, layer=make_layer(args.layer_url), now=now, sleep=sleep)
 
 
 @dataclass(frozen=True)
@@ -277,7 +301,7 @@ def load(
     logged = changelog.append_changes(args.data_dir / changelog.DATASET, entries, old_columns, now)
     changes = archive.save()
     write_source_snapshot(dataset_dir, layer.url, layer.fields)
-    report(window.label, changes, entries, logged, args.summary_file)
+    report(window.label, changes, entries, logged, args.summary_file, args.step_summary)
     return 0
 
 
@@ -287,6 +311,7 @@ def report(
     entries: list[changelog.Entry],
     logged: int,
     summary_file: Path | None,
+    step_summary: Path | None = None,
 ) -> None:
     """Describe a refresh on stdout, in the summary file, and in the Actions step summary."""
     added = sum(a for a, _ in changes.values())
@@ -304,7 +329,6 @@ def report(
         print(f"  {part}: +{a} -{r}")
     if summary_file:
         summary_file.write_text(summary + "\n", encoding="utf-8")
-    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as fh:
             fh.write(f"### {summary}\n\n| File | Added | Removed |\n|---|---|---|\n")

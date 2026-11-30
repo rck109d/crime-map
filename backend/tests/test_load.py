@@ -133,7 +133,6 @@ def test_refuses_to_shrink_archive_without_force(tmp_path, layer, server, record
 
 
 def test_paging_retries_when_layer_is_republished_mid_fetch(layer, server, monkeypatch):
-    monkeypatch.setattr(arcgis.time, "sleep", lambda s: None)
     state = {"done": False}
 
     def republish(srv, offset):
@@ -160,36 +159,6 @@ def test_large_ranges_are_split(layer, server, records, monkeypatch):
 def test_rejects_bad_dates(bad):
     with pytest.raises(SystemExit):
         build_parser().parse_args(["load", "--start", bad])
-
-
-def test_http_retries_dropped_connections(monkeypatch):
-    monkeypatch.setattr(arcgis.time, "sleep", lambda s: None)
-    calls = []
-
-    class Resp:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        headers = {"Last-Modified": "Sun, 22 Nov 2026 23:19:05 GMT"}
-
-        def read(self, *a):
-            return b'{"count": 7}'
-
-    def fake_urlopen(req, timeout):
-        calls.append(req.full_url)
-        if len(calls) == 1:
-            raise ConnectionResetError("reset mid-body")
-        if len(calls) == 2:
-            raise arcgis.http.client.IncompleteRead(b"")
-        return Resp()
-
-    monkeypatch.setattr(arcgis.urllib.request, "urlopen", fake_urlopen)
-    body = arcgis.http_get_json("https://example.invalid/q", {"where": "1=1"})
-    assert body == {"count": 7, arcgis.VERSION_KEY: "Sun, 22 Nov 2026 23:19:05 GMT"}
-    assert len(calls) == 3
 
 
 def _fill(server, records, n=300):
@@ -282,3 +251,32 @@ def test_save_rewrites_only_the_months_that_changed(tmp_path, monkeypatch):
     assert archive.save() == {"2026-10": (1, 1)}
     assert written == [store.partition_path(d, "2026-10")]
     assert archive.save() == {}  # and nothing left to write
+
+
+def test_month_emptied_by_a_refresh_is_deleted_with_its_year(tmp_path, layer, server):
+    run(tmp_path, layer, "--start", "2026-09-01", "--end", "2026-11-22")
+    sept = tmp_path / "nibrs" / "2026" / "2026-09.csv"
+    assert sept.exists()
+    september = {r["IncidentNumber"] for r in read(sept)}
+    server.records[:] = [r for r in server.records if r["IncidentNumber"] not in september]
+    assert run(tmp_path, layer, "--start", "2026-09-01", "--end", "2026-11-22") == 0
+    assert not sept.exists()
+    assert (tmp_path / "nibrs" / "2026").is_dir()  # October is still there
+
+    server.records.clear()
+    assert run(tmp_path, layer, "--start", "2026-09-01", "--end", "2026-11-22") == 0
+    assert not (tmp_path / "nibrs" / "2026").exists()
+
+
+def test_arcgis_error_mid_fetch_is_retried(tmp_path, layer, server):
+    failures = {"left": 2}
+
+    def flaky(srv):
+        if srv.calls > 1 and failures["left"]:
+            failures["left"] -= 1
+            raise arcgis.ArcGISError("overloaded")
+
+    server.on_call = flaky
+    assert run(tmp_path, layer, "--start", "2026-09-01", "--end", "2026-11-22") == 0
+    assert failures["left"] == 0
+    assert len(read_all(tmp_path)) == len(server.records)

@@ -478,7 +478,8 @@ def write_dataset(rows: list[Row], data_dir: Path) -> dict[str, int]:
 
 
 def load_historical(data_dir: Path, layers: dict[str, Layer] | None = None) -> dict[str, int]:
-    layers = layers or {name: Layer(url) for name, url in LAYERS.items()}
+    if layers is None:
+        layers = {name: Layer(url) for name, url in LAYERS.items()}
     rows: list[Row] = []
     by_source: Counter[str] = Counter()
     duplicates = 0

@@ -5,14 +5,16 @@ description = "Archive and serve Atlanta Police Department crime incident data"
 license = "MIT"
 requires-python = ">=3.11"
 # The loader deliberately uses only the standard library so the archive can be
-# refreshed decades from now without resolving third-party packages.
-dependencies = []
+# refreshed decades from now without resolving third-party packages. The one
+# exception is Windows, which ships no time zone database for zoneinfo to read:
+# there, tzdata (maintained by the CPython core team) provides it.
+dependencies = ['tzdata; sys_platform == "win32"']
 
 [project.scripts]
 crimemap = "crimemap.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-cov>=6", "ruff>=0.6"]
 
 [build-system]
 requires = ["hatchling"]
@@ -23,6 +25,17 @@ packages = ["src/crimemap"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["crimemap"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ['raise AssertionError\("unreachable"\)', 'if __name__ == "__main__":']
 
 [tool.ruff]
 line-length = 100

@@ -1,11 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { dateTicks, formatMinute, formatRange, makeCalendar } from "./dates";
+import { encodePoints as encode, table } from "../test/fixtures";
 import { coverageMask, coverageSpans, gaps, overlaps } from "./coverage";
 import { toCsv, toKml, type ExportRow } from "./export";
 import { HIDDEN, incidentsByAddress, nearby, rowsAtAddress, summarize, visibleBounds, type Filters } from "./filter";
-import { combineYears, decodePoints, isGzip, locate, lowerBoundDay } from "./format";
+import { combineYears, decodePoints, locate, lowerBoundDay } from "./format";
 import { makeGeo, pointInRing } from "./geo";
 import { binHex, classOf, hexAt, hexBreaks, hexRing, rowsInHex } from "./hexbin";
 import { groupByIncident, incidentRun } from "./incidents";
@@ -29,47 +28,7 @@ import {
   NO_COORD,
   UNKNOWN,
   type Manifest,
-  type PointColumns,
 } from "./types";
-
-/** rows: [day, x, y, offense, nhood, npu, zone, flags, occHour, occDow, address id (optional)] */
-function table(rows: number[][]): PointColumns {
-  const n = rows.length;
-  const col = (k: number) => rows.map((r) => r[k]);
-  return {
-    count: n,
-    day: Uint16Array.from(col(0)),
-    minute: new Uint16Array(n),
-    x: Uint16Array.from(col(1)),
-    y: Uint16Array.from(col(2)),
-    offense: Uint8Array.from(col(3)),
-    nhood: Uint16Array.from(col(4)),
-    npu: Uint8Array.from(col(5)),
-    zone: Uint8Array.from(col(6)),
-    flags: Uint8Array.from(col(7)),
-    occHour: Uint8Array.from(col(8)),
-    occDow: Uint8Array.from(col(9)),
-    addrLo: Uint16Array.from(col(10).map((id) => (id ?? 0) & 0xffff)),
-    addrHi: Uint8Array.from(col(10).map((id) => (id ?? 0) >> 16)),
-  };
-}
-
-function encode(cols: PointColumns): ArrayBuffer {
-  const n = cols.count;
-  const buf = new ArrayBuffer(12 + n * 19);
-  const view = new DataView(buf);
-  [0x43, 0x4d, 0x41, 0x50].forEach((b, i) => view.setUint8(i, b));
-  view.setUint16(4, 3, true);
-  view.setUint32(8, n, true);
-  let o = 12;
-  for (const c of [cols.day, cols.minute, cols.x, cols.y, cols.nhood, cols.addrLo]) {
-    for (let i = 0; i < n; i++, o += 2) view.setUint16(o, c[i], true);
-  }
-  for (const c of [cols.offense, cols.npu, cols.zone, cols.flags, cols.occHour, cols.occDow, cols.addrHi]) {
-    for (let i = 0; i < n; i++, o++) view.setUint8(o, c[i]);
-  }
-  return buf;
-}
 
 const manifest: Manifest = {
   version: 1,
@@ -142,31 +101,6 @@ describe("points format", () => {
     expect(locate(points, 6)).toBeNull();
     expect(lowerBoundDay(points.day, 1)).toBe(2);
     expect(lowerBoundDay(points.day, 500)).toBe(6);
-  });
-
-  const built = new URL("../../public/data/manifest.json", import.meta.url);
-  it.skipIf(!existsSync(built))("decodes what the Python builder wrote", () => {
-    const real: Manifest = JSON.parse(readFileSync(built, "utf8"));
-    let total = 0;
-    for (const year of real.years) {
-      const raw = readFileSync(new URL(`points-${year.year}.bin`, built));
-      expect(isGzip(raw)).toBe(true);
-      const bytes = gunzipSync(raw);
-      const cols = decodePoints(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
-      expect(cols.count).toBe(year.count);
-      expect(year.months.reduce((n, m) => n + m.count, 0)).toBe(year.count);
-      for (let i = 1; i < cols.count; i++) expect(cols.day[i]).toBeGreaterThanOrEqual(cols.day[i - 1]);
-      expect(Math.max(...cols.offense)).toBeLessThan(real.offenses.length);
-      const cal = makeCalendar(real.epoch);
-      expect(cal.year(cols.day[0])).toBe(year.year);
-      expect(cal.year(cols.day[cols.count - 1])).toBe(year.year);
-      const month = year.months[0];
-      const detail = JSON.parse(readFileSync(new URL(`detail/${month.month}.json`, built), "utf8"));
-      expect(detail.inc.length).toBe(month.count);
-      if (detail.type) expect(detail.type.length).toBe(month.count);
-      total += cols.count;
-    }
-    expect(total).toBe(real.count);
   });
 });
 

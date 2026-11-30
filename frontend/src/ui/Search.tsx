@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { loadSearchIndex } from "../data/load";
-import { nominatimUrl, parseNominatim, parsePhoton, photonUrl, type PlaceHit } from "../data/places";
+import type { PlaceHit } from "../data/places";
+import {
+  browserPlaceSearchDeps,
+  createPlaceSearch,
+  MIN_REMOTE_LENGTH,
+  NOTHING,
+  type PlaceSearchDeps,
+  type Remote,
+} from "../data/placeSearch";
 import { displayName, searchAreas, searchPlaces, streetFilter, type Hit, type SearchIndex } from "../data/search";
 import { mapApi } from "../map/MapView";
-import { area, areaKind, geo, manifest, polygon, street } from "../state";
+import { area, areaKind, geo, manifest, polygon, searchIndex, storage, street } from "../state";
 import { areaLabel } from "./FilterBar";
 import { fmt } from "./format";
 import { CloseIcon, SearchIcon } from "./icons";
@@ -37,22 +44,6 @@ const MODES: { id: Mode; label: string; privacy: string; finds: string; placehol
   },
 ];
 
-/** Shortest text worth sending to an outside service. */
-const MIN_REMOTE_LENGTH = 3;
-/** Pause in typing before Photon is asked, so it is not sent every keystroke. */
-const TYPING_PAUSE_MS = 350;
-/** Nominatim's usage policy allows at most one request a second. */
-const NOMINATIM_INTERVAL_MS = 1100;
-
-/** Results from an outside service. Earlier hits stay on screen while newer ones load. */
-interface Remote {
-  state: "idle" | "loading" | "done" | "error";
-  /** The text the hits answer. */
-  query: string;
-  hits: PlaceHit[];
-}
-const NOTHING: Remote = { state: "idle", query: "", hits: [] };
-
 /**
  * What the dialog shows: nothing, the search form, or the question of whether
  * to drop location filters before going to a picked result.
@@ -79,17 +70,18 @@ interface Pending {
   go: () => void;
 }
 
+const MODE_KEY = "searchMode";
+
 function readMode(): Mode {
-  try {
-    const saved = localStorage.getItem("searchMode");
-    return saved === "photon" || saved === "nominatim" ? saved : "local";
-  } catch {
-    return "local";
-  }
+  const saved = storage.get(MODE_KEY);
+  return saved === "photon" || saved === "nominatim" ? saved : "local";
 }
 
-/** The magnifying-glass button and the search panel it opens. */
-export function Search() {
+/**
+ * The magnifying-glass button and the search panel it opens. `placeSearch`
+ * is how outside services are reached; tests pass a fake network and clock.
+ */
+export function Search({ placeSearch = browserPlaceSearchDeps }: { placeSearch?: () => PlaceSearchDeps } = {}) {
   const m = manifest.value;
   const g = geo.value;
   const [view, setView] = useState<View>(CLOSED);
@@ -100,12 +92,9 @@ export function Search() {
   const [local, setLocal] = useState<LocalIndex>({ state: "idle" });
   const index = local.state === "ready" ? local.index : null;
   const [remote, setRemote] = useState<Remote>(NOTHING);
+  const remoteSearch = useMemo(() => createPlaceSearch(placeSearch(), setRemote), []);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const request = useRef<AbortController | null>(null);
-  /** A Nominatim request held back to keep to its rate limit. */
-  const queued = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const lastNominatim = useRef(0);
   const shownMode = useRef<Mode>(mode);
   const info = MODES.find((x) => x.id === mode)!;
   const text = query.trim();
@@ -124,54 +113,25 @@ export function Search() {
   useEffect(() => {
     if (open && mode === "local" && (local.state === "idle" || local.state === "failed") && m) {
       setLocal({ state: "loading" });
-      loadSearchIndex(m).then(
+      searchIndex().then(
         (loaded) => setLocal({ state: "ready", index: loaded }),
         () => setLocal({ state: "failed" }),
       );
     }
   }, [open, mode]);
 
-  /** Drop any outside request in flight or waiting its turn, so its answer never lands. */
-  const cancelRemote = () => {
-    request.current?.abort();
-    clearTimeout(queued.current);
-  };
-
-  const ask = async (service: "photon" | "nominatim", wanted: string) => {
-    if (!m) return;
-    cancelRemote();
-    const controller = new AbortController();
-    request.current = controller;
-    setRemote((previous) => ({ ...previous, state: "loading" }));
-    try {
-      const url = service === "photon" ? photonUrl(wanted, m.bbox) : nominatimUrl(wanted, m.bbox);
-      const response = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.json();
-      const hits = service === "photon" ? parsePhoton(body, m.bbox) : parseNominatim(body, m.bbox);
-      setRemote({ state: "done", query: wanted, hits });
-    } catch (err) {
-      if (!controller.signal.aborted) setRemote({ state: "error", query: wanted, hits: [] });
-    }
-  };
-
   // Photon searches as you type, after a short pause; that includes text already
   // in the box when its tab is chosen. Nominatim is never asked from here: its
   // results belong to the text that was searched, so editing clears them.
   useEffect(() => {
-    cancelRemote();
     const switched = shownMode.current !== mode;
     shownMode.current = mode;
-    if (!open || mode !== "photon" || text.length < MIN_REMOTE_LENGTH) {
-      setRemote(NOTHING);
-      return;
-    }
-    // Results never carry over from one service to another, but while typing
-    // within Photon the previous ones stay up until the next arrive.
-    if (switched) setRemote(NOTHING);
-    const timer = setTimeout(() => void ask("photon", text), TYPING_PAUSE_MS);
-    return () => clearTimeout(timer);
+    if (!open || mode !== "photon" || !m) remoteSearch.clear();
+    else remoteSearch.typeAhead(text, m.bbox, { fresh: switched });
   }, [open, mode, text]);
+
+  // Nothing may land after the panel is gone.
+  useEffect(() => () => remoteSearch.cancel(), []);
 
   const areas = useMemo(() => (m && mode === "local" ? searchAreas(m, query) : []), [m, mode, query]);
   const places = useMemo(
@@ -182,7 +142,7 @@ export function Search() {
   const remoteHits = remote.hits;
 
   const close = () => {
-    cancelRemote();
+    remoteSearch.cancel();
     setView(CLOSED);
     setQuery("");
   };
@@ -223,11 +183,7 @@ export function Search() {
 
   const choose = (next: Mode) => {
     setMode(next);
-    try {
-      localStorage.setItem("searchMode", next);
-    } catch {
-      // Storage can be unavailable; the choice then lasts until the page closes.
-    }
+    storage.set(MODE_KEY, next);
     input.current?.focus();
   };
 
@@ -260,12 +216,9 @@ export function Search() {
       if (localHits.length) pick(localHits[0]);
     } else if (mode === "photon") {
       if (remoteHits.length) pickPlace(remoteHits[0]);
-    } else if (text.length >= MIN_REMOTE_LENGTH && remote.state !== "loading") {
-      // Keep to Nominatim's one-request-a-second limit even if Search is pressed repeatedly.
-      const wait = Math.max(0, lastNominatim.current + NOMINATIM_INTERVAL_MS - Date.now());
-      lastNominatim.current = Date.now() + wait;
-      setRemote((previous) => ({ ...previous, state: "loading" }));
-      queued.current = setTimeout(() => void ask("nominatim", text), wait);
+    } else if (m) {
+      // Kept to Nominatim's one-request-a-second limit however often Search is pressed.
+      remoteSearch.submit(text, m.bbox);
     }
   };
 

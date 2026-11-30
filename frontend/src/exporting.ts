@@ -2,9 +2,8 @@ import { formatRange } from "./data/dates";
 import { toCsv, toKml, type ExportRow } from "./data/export";
 import { HIDDEN } from "./data/filter";
 import { locate } from "./data/format";
-import { loadDetail } from "./data/load";
 import { FLAG_FAMILY, FLAG_FIREARM, FLAG_PART1, NO_COORD, UNKNOWN_MINUTE, type MonthDetail } from "./data/types";
-import { applied, calendar, geo, manifest, points, summary } from "./state";
+import { applied, calendar, geo, manifest, monthDetail, points, summary } from "./state";
 
 /** Above this, the full archive on GitHub is the better download. */
 export const EXPORT_LIMIT = 50_000;
@@ -29,7 +28,7 @@ async function collect(onProgress: (done: number, total: number) => void): Promi
   await Promise.all(
     Array.from({ length: Math.min(4, queue.length) }, async () => {
       for (let month = queue.shift(); month; month = queue.shift()) {
-        details.set(month, await loadDetail(m, month));
+        details.set(month, await monthDetail(month));
         onProgress(++done, months.length);
       }
     }),

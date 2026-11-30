@@ -53,9 +53,23 @@ export default defineConfig(({ mode }) => ({
   plugins: [preact(), contentSecurityPolicy()],
   build: { target: "es2022", sourcemap: true },
   test: {
+    // Plain Node by default; component tests opt into a DOM with a
+    // `// @vitest-environment happy-dom` comment at the top of the file.
     environment: "node",
     // `npm run bench` (mode "bench") runs the timings on real data instead of the tests.
-    include: mode === "bench" ? ["src/**/*.bench.ts"] : ["src/**/*.test.ts"],
+    include: mode === "bench" ? ["src/**/*.bench.ts"] : ["src/**/*.test.{ts,tsx}"],
+    // Fail on a test left focused with .only, so it cannot hide the rest in CI.
+    allowOnly: !process.env.CI,
+    clearMocks: true,
+    restoreMocks: true,
+    unstubGlobals: true,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/**/*.bench.ts", "src/test/**", "src/main.tsx", "src/**/*.worker.ts"],
+      reporter: ["text-summary", "text", "html", "lcov"],
+      reportsDirectory: "coverage",
+    },
     ...(mode === "bench" && { testTimeout: 600_000, fileParallelism: false, silent: false }),
   },
 }));

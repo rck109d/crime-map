@@ -1,53 +1,12 @@
 from __future__ import annotations
 
-import gzip
 import json
-import struct
-from array import array
 from datetime import datetime
 from itertools import accumulate
 
-from crimemap.cli import build_parser, load
-from crimemap.records import ATLANTA
+from support import archive, read_points
+
 from crimemap.site import BBOX, COORD_STEPS, NO_COORD, build_site, content_hash
-
-NOW = datetime(2026, 11, 22, 17, 0, tzinfo=ATLANTA)
-
-
-def archive(tmp_path, layer):
-    args = build_parser().parse_args(
-        [
-            "load",
-            "--data-dir",
-            str(tmp_path / "data"),
-            "--start",
-            "2026-09-01",
-            "--end",
-            "2026-11-22",
-        ]
-    )
-    assert load(args, layer=layer, now=NOW, sleep=lambda s: None) == 0
-    return tmp_path / "data"
-
-
-def read_points(path):
-    raw = path.read_bytes()
-    assert raw[:2] == b"\x1f\x8b"  # stored gzip-compressed
-    body = gzip.decompress(raw)
-    magic, version, _, count = struct.unpack_from("<4sHHI", body)
-    assert (magic, version) == (b"CMAP", 3)
-    assert len(body) == 12 + count * 19
-    cols, offset = {}, 12
-    for name in ("day", "minute", "x", "y", "nhood", "addr_lo"):
-        col = array("H")
-        col.frombytes(body[offset : offset + count * 2])
-        cols[name], offset = list(col), offset + count * 2
-    for name in ("offense", "npu", "zone", "flags", "occ_hour", "occ_dow", "addr_hi"):
-        cols[name], offset = list(body[offset : offset + count]), offset + count
-    cols["address"] = [
-        lo | (hi << 16) for lo, hi in zip(cols["addr_lo"], cols["addr_hi"], strict=True)
-    ]
-    return count, cols
 
 
 def test_site_files_match_the_archive(tmp_path, layer, server, records):

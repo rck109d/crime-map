@@ -145,3 +145,18 @@ def test_log_appends_and_rolls_over_before_files_get_too_big(tmp_path, monkeypat
     assert files == ["2026-11.csv", "2026-11.part2.csv", "2026-11.part3.csv"]
     assert [r["IncidentNumber"] for r in log(tmp_path)] == [str(i) for i in range(7)]
     assert changes.append_changes(directory, [], columns, NOW) == 0
+
+
+def test_log_starts_a_new_part_when_the_latest_is_already_full(tmp_path, monkeypatch):
+    monkeypatch.setattr(changes, "MAX_ROWS_PER_FILE", 2)
+    directory = tmp_path / "nibrs-changes"
+    cols = ["IncidentNumber"]
+
+    def entries(*ids):
+        return [("removed", {"IncidentNumber": i}, None) for i in ids]
+
+    changes.append_changes(directory, entries("a", "b"), cols, NOW)
+    changes.append_changes(directory, entries("c"), cols, NOW)
+    names = sorted(p.name for p in (directory / "2026").iterdir())
+    assert names == ["2026-11.csv", "2026-11.part2.csv"]
+    assert [r["IncidentNumber"] for r in log(tmp_path)] == ["a", "b", "c"]

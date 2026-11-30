@@ -1,0 +1,2 @@
+# The golden site is compared byte for byte by both test suites: never convert line endings.
+testdata/** -text

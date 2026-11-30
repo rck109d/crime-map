@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 DEFAULT_LAYER_URL = (
     "https://services3.arcgis.com/Et5Qfajgiyosiw4d/arcgis/rest/services/"
@@ -43,15 +44,28 @@ def range_where(start: datetime, end: datetime, field: str = "ReportDate") -> st
 
 
 Fetcher = Callable[[str, dict[str, str]], dict]
+Sleep = Callable[[float], None]
 
 
-def http_get_json(url: str, params: dict[str, str], *, attempts: int = 6) -> dict:
+def http_get_json(
+    url: str,
+    params: dict[str, str],
+    *,
+    attempts: int = 6,
+    urlopen: Callable[..., Any] = urllib.request.urlopen,
+    sleep: Sleep = time.sleep,
+) -> dict:
+    """GET a JSON body, retrying transient failures with exponential backoff.
+
+    `urlopen` and `sleep` are parameters so tests can drive every retry branch
+    without a network or a clock.
+    """
     full = url + "?" + urllib.parse.urlencode({**params, "f": "json"})
     delay = 2.0
     for attempt in range(1, attempts + 1):
         try:
             req = urllib.request.Request(full, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            with urlopen(req, timeout=90) as resp:
                 body = json.load(resp)
                 version = resp.headers.get("Last-Modified")
             if "error" in body:
@@ -67,15 +81,25 @@ def http_get_json(url: str, params: dict[str, str], *, attempts: int = 6) -> dic
             if attempt == attempts:
                 raise
             print(f"  request failed ({exc}); retrying in {delay:.0f}s", file=sys.stderr)
-            time.sleep(delay)
+            sleep(delay)
             delay *= 2
     raise AssertionError("unreachable")
 
 
 class Layer:
-    def __init__(self, url: str = DEFAULT_LAYER_URL, fetch: Fetcher = http_get_json):
+    """One FeatureServer layer. `fetch` and `sleep` are the only ways it reaches
+    the network and the clock, so a test can stand in for both."""
+
+    def __init__(
+        self,
+        url: str = DEFAULT_LAYER_URL,
+        fetch: Fetcher = http_get_json,
+        *,
+        sleep: Sleep = time.sleep,
+    ):
         self.url = url.rstrip("/")
         self._raw_fetch = fetch
+        self._sleep = sleep
         self._meta: dict | None = None
         self.versions: set[str] = set()
 
@@ -157,7 +181,7 @@ class Layer:
                 f"count now {after} (attempt {attempt}/{attempts})",
                 file=sys.stderr,
             )
-            time.sleep(5 * attempt)
+            self._sleep(5 * attempt)
         raise ArcGISError(f"could not get a consistent result for [{where}]")
 
     def query_range(self, start: datetime, end: datetime) -> list[dict]:

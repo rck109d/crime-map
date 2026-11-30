@@ -18,6 +18,13 @@ __pycache__/
 # Frontend
 node_modules/
 frontend/dist/
+# Test reports
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+backend/.coverage
+backend/htmlcov/
+backend/coverage.xml
 # Derived from data/ by `crimemap build-site`; rebuilt on every deploy
 frontend/public/data/
 

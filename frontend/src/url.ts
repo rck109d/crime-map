@@ -20,7 +20,7 @@ import { areaNames } from "./data/areas";
 import type { Calendar } from "./data/dates";
 import type { AreaKind } from "./data/filter";
 import type { Manifest } from "./data/types";
-import type { DayRange, LngLat, MapMode, Preset, Tab } from "./state";
+import type { DayRange, LngLat, MapMode, Preset, Tab } from "./appState";
 
 export interface MapPosition {
   lng: number;

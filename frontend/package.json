@@ -9,6 +9,10 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:contract": "vitest run src/contract.test.ts",
+    "test:e2e": "playwright test",
     "bench": "vitest run --mode bench"
   },
   "dependencies": {
@@ -17,9 +21,13 @@
     "preact": "^11.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@preact/preset-vite": "^2.10.6",
+    "@testing-library/preact": "^3.2.6",
     "@types/geojson": "^7946.0.16",
     "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"

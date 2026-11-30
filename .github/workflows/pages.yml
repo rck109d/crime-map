@@ -37,8 +37,17 @@ jobs:
       - name: Build site data from the archive
         run: uv run --frozen --no-dev crimemap build-site
         working-directory: backend
+      - run: npm ci
+        working-directory: frontend
+      # Never deploy data the app cannot read: check today's build against the
+      # frontend's real loader before publishing it.
+      - name: Check the site data against the app
+        run: npm run test:contract
+        working-directory: frontend
+        env:
+          CRIMEMAP_SITE_DIR: ${{ github.workspace }}/frontend/public/data
       - name: Build the web app
-        run: npm ci && npm run build
+        run: npm run build
         working-directory: frontend
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

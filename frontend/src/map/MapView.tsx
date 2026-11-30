@@ -1,5 +1,4 @@
 import { effect, signal } from "@preact/signals";
-import type { Feature, FeatureCollection } from "geojson";
 import {
   AttributionControl,
   GeolocateControl,
@@ -13,13 +12,12 @@ import {
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "preact/hooks";
-import { nearby, rowsAtAddress, visibleBounds, type AreaKind } from "../data/filter";
+import { rowsAtAddress, visibleBounds, type AreaKind } from "../data/filter";
 import { mercatorX, mercatorY, metersPerPixel } from "../data/geo";
-import { binHexAsync } from "../data/compute";
-import { classOf, hexAt, hexBreaks, hexRing, rowsInHex } from "../data/hexbin";
-import { NO_COORD } from "../data/types";
+import { hexAt, hexBreaks, hexRing, rowsInHex } from "../data/hexbin";
 import {
   area,
+  binHexAsync,
   drawing,
   geo,
   manifest,
@@ -35,6 +33,22 @@ import {
   type Selection,
 } from "../state";
 import { THEMES } from "../theme";
+import {
+  areaRing as outlineOf,
+  draftFeatures,
+  EMPTY,
+  frameMargins,
+  hexFeatures,
+  hiddenByChrome,
+  mercatorPositions,
+  polygonFeatures,
+  regionFeatures,
+  ringBounds,
+  selectionFeatures,
+  spotAt as spotIn,
+  visibleCentre,
+  type FC,
+} from "./features";
 import { PointsLayer } from "./pointsLayer";
 
 setWorkerUrl(workerUrl);
@@ -61,8 +75,6 @@ let hexRadius = 0;
 /** Bumped by each density rebuild, so only the newest one's cells are drawn. */
 let hexToken = 0;
 
-type FC = FeatureCollection;
-const empty: FC = { type: "FeatureCollection", features: [] };
 const setData = (id: string, data: FC) => (map?.getSource(id) as GeoJSONSource | undefined)?.setData(data);
 
 function ink() {
@@ -82,7 +94,7 @@ function install(m: MapLibreMap) {
   let labelStart = layers.length;
   while (labelStart > 0 && layers[labelStart - 1].type === "symbol") labelStart--;
   const before = layers[labelStart]?.id;
-  for (const id of ["hex", "region", "area", "draft", "pick"]) m.addSource(id, { type: "geojson", data: empty });
+  for (const id of ["hex", "region", "area", "draft", "pick"]) m.addSource(id, { type: "geojson", data: EMPTY });
 
   m.addLayer(
     {
@@ -223,26 +235,14 @@ function rebuildHex() {
     hexRadius = radius;
     const max = cells.reduce((n, c) => Math.max(n, c.count), 0);
     const breaks = hexBreaks(max, classes);
-    setData("hex", {
-      type: "FeatureCollection",
-      features: cells.map((c) => ({
-        type: "Feature",
-        properties: { k: classOf(c.count, breaks), n: c.count },
-        geometry: { type: "Polygon", coordinates: [hexRing(c.q, c.r, radius, g)] },
-      })),
-    });
+    setData("hex", hexFeatures(cells, breaks, radius, g));
     hexLegend.value = max > 0 ? { breaks, radius } : null;
   });
 }
 
 /** Outline of an area as lng/lat corners, or null if it has none. */
 function areaRing(kind: AreaKind, id: number): LngLat[] | null {
-  const g = geo.value;
-  const flat = manifest.value?.outlines?.[kind]?.[id];
-  if (!g || !flat || flat.length < 2) return null;
-  const ring: LngLat[] = [];
-  for (let i = 0; i < flat.length; i += 2) ring.push([g.lng(flat[i]), g.lat(flat[i + 1])]);
-  return ring;
+  return outlineOf(manifest.value, geo.value, kind, id);
 }
 
 function pushRegion() {
@@ -254,93 +254,26 @@ function pushRegion() {
   if (areaOutline) rings.push(areaOutline);
   // A street's outline is worked out on the device, from its addresses' positions.
   if (st && g) rings.push(st.ring.map(([x, y]) => [g.lng(x), g.lat(y)] as LngLat));
-  setData("region", {
-    type: "FeatureCollection",
-    // One spot, or points all on one line, have no shape to draw.
-    features: rings
-      .filter((ring) => ring.length >= 3)
-      .map((ring) => ({
-        type: "Feature",
-        properties: {},
-        geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] },
-      })),
-  });
+  setData("region", regionFeatures(rings));
 }
 
 function pushArea() {
-  const ring = polygon.value;
-  setData(
-    "area",
-    ring
-      ? {
-          type: "FeatureCollection",
-          features: [
-            { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] } },
-          ],
-        }
-      : empty,
-  );
+  setData("area", polygonFeatures(polygon.value));
 }
 
 function pushDraft() {
-  const pts = drawing.value;
-  if (!pts || pts.length === 0) return setData("draft", empty);
-  const features: Feature[] = pts.map((c) => ({
-    type: "Feature",
-    properties: {},
-    geometry: { type: "Point", coordinates: c },
-  }));
-  if (pts.length >= 2) {
-    features.push({
-      type: "Feature",
-      properties: {},
-      geometry: { type: "LineString", coordinates: pts.length >= 3 ? [...pts, pts[0]] : pts },
-    });
-  }
-  setData("draft", { type: "FeatureCollection", features });
+  setData("draft", draftFeatures(drawing.value));
 }
 
 function pushSelection() {
-  const sel = selection.value;
-  const features: Feature[] = [];
-  if (sel?.ring) {
-    features.push({ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [sel.ring] } });
-  }
-  if (sel?.circle) {
-    // Drawn by the map as a true circle, so it is smooth at any size. Its
-    // radius is given as pixels at zoom 0; the layer doubles it per zoom level,
-    // which keeps it the same size on the ground as the map zooms.
-    const { center, meters } = sel.circle;
-    features.push({
-      type: "Feature",
-      properties: { r0: meters / metersPerPixel(0, center[1]) },
-      geometry: { type: "Point", coordinates: center },
-    });
-  }
-  setData("pick", { type: "FeatureCollection", features });
+  setData("pick", selectionFeatures(selection.value));
 }
 
 function pushPositions() {
   const p = points.value;
   const g = geo.value;
   if (!p || !g) return;
-  const ox = mercatorX(ATLANTA[0]);
-  const oy = mercatorY(ATLANTA[1]);
-  const out = new Float32Array(p.count * 2);
-  // Latitude -> mercator is not linear, so convert each distinct step once.
-  const yLookup = new Float32Array(65_536);
-  for (let q = 0; q < 65_535; q++) yLookup[q] = mercatorY(g.lat(q)) - oy;
-  const x0 = mercatorX(g.lng(0)) - ox;
-  const xStep = mercatorX(g.lng(1)) - mercatorX(g.lng(0));
-  for (let i = 0; i < p.count; i++) {
-    if (p.x[i] === NO_COORD) {
-      out[i * 2] = out[i * 2 + 1] = 10; // far outside the world square: never drawn
-    } else {
-      out[i * 2] = x0 + p.x[i] * xStep;
-      out[i * 2 + 1] = yLookup[p.y[i]];
-    }
-  }
-  layer.setPositions(out, [ox, oy]);
+  layer.setPositions(mercatorPositions(p, g, ATLANTA), [mercatorX(ATLANTA[0]), mercatorY(ATLANTA[1])]);
 }
 
 function pushStyle() {
@@ -381,17 +314,7 @@ function spotAt(lngLat: LngLat, reach: number): Selection | null {
   const p = points.value;
   const s = summary.value;
   const g = geo.value;
-  if (!p || !s || !g) return null;
-  const cx = g.x(lngLat[0]);
-  const cy = g.y(lngLat[1]);
-  const rx = reach / g.mPerX;
-  const ry = reach / g.mPerY;
-  return {
-    rows: nearby(p, s, cx, cy, rx, ry),
-    kind: "spot",
-    circle: { center: lngLat, meters: reach },
-    at: lngLat,
-  };
+  return p && s && g ? spotIn(p, s, g, lngLat, reach) : null;
 }
 
 /**
@@ -404,22 +327,10 @@ function spotAt(lngLat: LngLat, reach: number): Selection | null {
  */
 function frame(bounds: LngLatBoundsLike, maxZoom: number) {
   if (!map) return;
-  const i = mapInsets.value;
-  // Extra room at the top for the row of map buttons.
-  const margins = { top: i.top + 64, bottom: i.bottom + 24, left: i.left + 24, right: i.right + 24 };
+  const margins = frameMargins(mapInsets.value);
   // If the chrome leaves too little room (a very short screen), frame it in the whole map instead.
   const padding = map.cameraForBounds(bounds, { padding: margins }) ? margins : 24;
   map.fitBounds(bounds, { padding, maxZoom, duration: 600 });
-}
-
-/**
- * Where a spot should sit, relative to the middle of the map, to be centred
- * in the part the page chrome leaves visible. `bottom` overrides the measured
- * bottom inset, for when the panel is about to change height.
- */
-function visibleCentre(bottom = mapInsets.value.bottom): [number, number] {
-  const i = mapInsets.value;
-  return [(i.left - i.right) / 2, (i.top - bottom) / 2];
 }
 
 /** Controls the rest of the UI uses to move the map. */
@@ -447,15 +358,7 @@ export const mapApi = {
   fitArea(kind: AreaKind, id: number) {
     const ring = areaRing(kind, id);
     if (!ring) return mapApi.fitVisible();
-    const lngs = ring.map((c) => c[0]);
-    const lats = ring.map((c) => c[1]);
-    frame(
-      [
-        [Math.min(...lngs), Math.min(...lats)],
-        [Math.max(...lngs), Math.max(...lats)],
-      ],
-      16,
-    );
+    frame(ringBounds(ring), 16);
   },
   resetView() {
     map?.easeTo({ center: ATLANTA, zoom: 10.4, bearing: 0, pitch: 0, duration: 600 });
@@ -506,11 +409,9 @@ export const mapApi = {
   /** Keep a picked spot clear of the bottom sheet. */
   reveal(at: LngLat) {
     if (!map) return;
-    const { x, y } = map.project(at);
-    const i = mapInsets.value;
     const box = map.getContainer().getBoundingClientRect();
-    if (y > box.height - i.bottom - 40 || y < i.top + 20 || x < i.left + 20 || x > box.width - i.right - 20) {
-      map.easeTo({ center: at, offset: visibleCentre(), duration: 400 });
+    if (hiddenByChrome(map.project(at), box, mapInsets.value)) {
+      map.easeTo({ center: at, offset: visibleCentre(mapInsets.value), duration: 400 });
     }
   },
 };
@@ -524,7 +425,7 @@ function flyTo(at: LngLat) {
   map.easeTo({
     center: at,
     zoom: Math.max(map.getZoom(), 16.5),
-    offset: visibleCentre(bottom),
+    offset: visibleCentre(i, bottom),
     duration: 600,
   });
 }
