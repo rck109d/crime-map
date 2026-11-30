@@ -1,9 +1,9 @@
 import { useMemo, useState } from "preact/hooks";
 import { coverageMask, gaps } from "../data/coverage";
 import { dateTicks, formatLong, formatMonth, formatRange, formatShort, type Calendar } from "../data/dates";
-import { gaussianSmooth, niceTicks } from "../data/smooth";
+import { autoSmoothing, gaussianSmooth, niceTicks, smoothingChoices } from "../data/smooth";
 import { GROUP_COUNT } from "../data/types";
-import { applied, calendar, groupsOn, smoothing, smoothingRadius, spans, summary, theme } from "../state";
+import { applied, calendar, groupsOn, smoothing, spans, summary, theme } from "../state";
 import { GROUP_LABELS, GROUP_ORDER, THEMES } from "../theme";
 import { fmt, fmt1, fmtCompact } from "./format";
 import { useWidth } from "./hooks";
@@ -11,13 +11,10 @@ import { ChartIcon, TableIcon } from "./icons";
 
 const HEIGHT = 232;
 const PAD = { top: 12, right: 20, bottom: 26, left: 38 };
-const SMOOTHING_CHOICES = [
-  { value: -1, label: "Auto" },
-  { value: 0, label: "Off" },
-  { value: 3, label: "3 d" },
-  { value: 7, label: "7 d" },
-  { value: 30, label: "30 d" },
-];
+// Plot width assumed until the chart has been measured (about a phone's).
+const FALLBACK_PLOT_W = 300;
+
+const radiusLabel = (r: number) => (r === 365 ? "1 yr" : `${r} d`);
 
 interface Series {
   group: number;
@@ -29,13 +26,25 @@ export function TrendChart() {
   const s = summary.value;
   const cal = calendar.value;
   const range = applied.value;
-  const radius = smoothingRadius.value;
   const on = groupsOn.value;
   const colors = THEMES[theme.value].groups;
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
   const days = range.d1 - range.d0 + 1;
+  // Smoothing narrower than a pixel changes nothing visible, so the choices follow how many days a pixel spans.
+  const plotW = width > 0 ? Math.max(40, width - PAD.left - PAD.right) : FALLBACK_PLOT_W;
+  const daysPerPx = days / plotW;
+  const picked = smoothing.value;
+  const radius = picked >= 0 ? picked : autoSmoothing(days, daysPerPx);
+  let offered = smoothingChoices(daysPerPx);
+  // A radius picked earlier stays available (and selected) after the range changes.
+  if (picked > 0 && !offered.includes(picked)) offered = [...offered, picked].sort((a, b) => a - b);
+  const choices = [
+    { value: -1, label: "Auto" },
+    { value: 0, label: "Off" },
+    ...offered.map((r) => ({ value: r, label: radiusLabel(r) })),
+  ];
   // Days with no data at all (not zero incidents): left blank, not drawn as zero.
   const covered = useMemo(() => coverageMask(spans.value, range.d0, range.d1), [spans.value, range.d0, range.d1]);
   const holes = useMemo(() => gaps(spans.value, range.d0, range.d1), [spans.value, range.d0, range.d1]);
@@ -60,7 +69,7 @@ export function TrendChart() {
     <div class="card-tools">
       <span class="tools-label">Smoothing</span>
       <div class="segmented segmented-small" role="group" aria-label="Smoothing">
-        {SMOOTHING_CHOICES.map((c) => (
+        {choices.map((c) => (
           <button key={c.value} aria-pressed={smoothing.value === c.value} onClick={() => (smoothing.value = c.value)}>
             {c.label}
           </button>
@@ -84,7 +93,6 @@ export function TrendChart() {
   } else if (days < 3) {
     body = <p class="empty">Choose a range of at least three days to see a trend.</p>;
   } else {
-    const plotW = Math.max(40, width - PAD.left - PAD.right);
     const plotH = HEIGHT - PAD.top - PAD.bottom;
     let max = 0;
     for (const sr of series) for (const v of sr.values) if (v > max) max = v;

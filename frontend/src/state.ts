@@ -185,13 +185,6 @@ export const addressCounts = computed<Uint32Array | null>(() => {
   return p && s ? incidentsByAddress(p, s) : null;
 });
 
-/** Radius actually used for the trend chart. */
-export const smoothingRadius = computed(() => {
-  if (smoothing.value >= 0) return smoothing.value;
-  const days = applied.value.d1 - applied.value.d0 + 1;
-  return days <= 31 ? 0 : days <= 200 ? 3 : days <= 800 ? 7 : 30;
-});
-
 export const activeFilterCount = computed(
   () =>
     (offenseSel.value.length ? 1 : 0) +

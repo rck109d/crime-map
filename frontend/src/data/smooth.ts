@@ -42,6 +42,28 @@ export function gaussianSmooth(
   return out;
 }
 
+/** Smoothing radii (days) the chart can offer. */
+export const SMOOTHING_RADII = [3, 7, 14, 30, 60, 90, 180, 365];
+
+/**
+ * The three radii to offer when each pixel of the chart spans `daysPerPx` days: the smallest
+ * that reach at least one pixel, since anything narrower blurs nothing you can see.
+ */
+export function smoothingChoices(daysPerPx: number): number[] {
+  const first = SMOOTHING_RADII.findIndex((r) => r >= daysPerPx);
+  const start = first < 0 ? SMOOTHING_RADII.length - 3 : Math.min(first, SMOOTHING_RADII.length - 3);
+  return SMOOTHING_RADII.slice(start, start + 3);
+}
+
+/**
+ * The radius "Auto" uses: about three pixels' worth, so day-to-day noise is evened out at any
+ * zoom; none for a month or less, where each day is worth seeing.
+ */
+export function autoSmoothing(days: number, daysPerPx: number): number {
+  if (days <= 31) return 0;
+  return SMOOTHING_RADII.find((r) => r >= 3 * daysPerPx) ?? SMOOTHING_RADII[SMOOTHING_RADII.length - 1];
+}
+
 /** Tick values for an axis from 0 to at least `max`, on round numbers. */
 export function niceTicks(max: number, target = 4): number[] {
   if (max <= 0) return [0, 1];

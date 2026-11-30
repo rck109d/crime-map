@@ -12,7 +12,7 @@ import { groupByIncident, incidentRun } from "./incidents";
 import { nominatimUrl, parseNominatim, parsePhoton, photonUrl } from "./places";
 import { convexHull } from "./hull";
 import { displayName, searchAreas, searchPlaces, streetFilter, tokenize, type SearchIndex } from "./search";
-import { gaussianSmooth, niceTicks } from "./smooth";
+import { autoSmoothing, gaussianSmooth, niceTicks, smoothingChoices } from "./smooth";
 import {
   FLAG_FAMILY,
   FLAG_FIREARM,
@@ -282,6 +282,20 @@ describe("smoothing", () => {
     expect(Number.isNaN(out[3]) && Number.isNaN(out[4])).toBe(true);
     for (const i of [0, 1, 2, 5, 6, 7]) expect(out[i]).toBeCloseTo(4, 12);
     expect([...gaussianSmooth([1, 2, 3], 0, [1, 0, 1])]).toEqual([1, NaN, 3]);
+  });
+  it("offers smoothing radii of at least a pixel", () => {
+    expect(smoothingChoices(90 / 300)).toEqual([3, 7, 14]);
+    expect(smoothingChoices(730 / 300)).toEqual([3, 7, 14]);
+    expect(smoothingChoices(3650 / 300)).toEqual([14, 30, 60]);
+    expect(smoothingChoices(10957 / 300)).toEqual([60, 90, 180]);
+    expect(smoothingChoices(10957 / 100)).toEqual([90, 180, 365]);
+    expect(smoothingChoices(1000)).toEqual([90, 180, 365]);
+  });
+  it("auto-smooths by about three pixels, and not at all for a month or less", () => {
+    expect(autoSmoothing(30, 30 / 300)).toBe(0);
+    expect(autoSmoothing(365, 365 / 300)).toBe(7);
+    expect(autoSmoothing(10957, 10957 / 300)).toBe(180);
+    expect(autoSmoothing(10957, 10957 / 900)).toBe(60);
   });
   it("picks round axis ticks", () => {
     expect(niceTicks(87)).toEqual([0, 25, 50, 75, 100]);
