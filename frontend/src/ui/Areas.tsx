@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { areaName, areaNames } from "../data/areas";
 import type { AreaKind } from "../data/filter";
 import { mapApi } from "../map/MapView";
 import { area, areaKind, manifest, summary, theme } from "../state";
@@ -18,15 +19,10 @@ export function Areas() {
   const kind = areaKind.value;
   const [showAll, setShowAll] = useState(false);
   if (!s || !m) return null;
-  const names = { nhood: m.nhoods, npu: m.npus, zone: m.zones }[kind];
   const counts = s.byArea[kind];
   const active = area.value?.kind === kind ? area.value.id : -1;
-  const rows = names
-    .map((name, id) => ({
-      id,
-      name: !name ? "Not recorded" : kind === "npu" ? `NPU ${name}` : name,
-      count: counts[id],
-    }))
+  const rows = areaNames(m, kind)
+    .map((_, id) => ({ id, name: areaName(m, kind, id), count: counts[id] }))
     .filter((r) => r.count > 0 || r.id === active)
     .sort((a, b) => b.count - a.count);
   const top = rows[0]?.count ?? 0;

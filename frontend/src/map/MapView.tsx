@@ -15,7 +15,8 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "preact/hooks";
 import { nearby, rowsAtAddress, visibleBounds, type AreaKind } from "../data/filter";
 import { mercatorX, mercatorY, metersPerPixel } from "../data/geo";
-import { binHex, classOf, hexAt, hexBreaks, hexRing, rowsInHex } from "../data/hexbin";
+import { binHexAsync } from "../data/compute";
+import { classOf, hexAt, hexBreaks, hexRing, rowsInHex } from "../data/hexbin";
 import { NO_COORD } from "../data/types";
 import {
   area,
@@ -55,7 +56,10 @@ export const mapInsets = signal({ top: 0, bottom: 0, left: 0, right: 0 });
 
 let map: MapLibreMap | null = null;
 const layer = new PointsLayer();
+/** Radius of the hexagons on screen; taps are matched against these. */
 let hexRadius = 0;
+/** Bumped by each density rebuild, so only the newest one's cells are drawn. */
+let hexToken = 0;
 
 type FC = FeatureCollection;
 const empty: FC = { type: "FeatureCollection", features: [] };
@@ -198,27 +202,37 @@ function pushMode() {
   layer.setVisible(!density);
   map.setLayoutProperty("hex-fill", "visibility", density ? "visible" : "none");
   if (density) rebuildHex();
-  else hexLegend.value = null;
+  else {
+    hexToken++; // drop a rebuild still under way
+    hexLegend.value = null;
+  }
 }
 
 function rebuildHex() {
   const p = points.value;
   const s = summary.value;
   const g = geo.value;
-  if (!map?.getSource("hex") || !p || !s || !g || mode.value !== "density") return;
-  hexRadius = HEX_PIXELS * metersPerPixel(Math.round(map.getZoom()), g.midLat);
-  const cells = binHex(p, s, g, hexRadius);
-  const max = cells.reduce((n, c) => Math.max(n, c.count), 0);
-  const breaks = hexBreaks(max, THEMES[theme.value].ramp.length);
-  setData("hex", {
-    type: "FeatureCollection",
-    features: cells.map((c) => ({
-      type: "Feature",
-      properties: { k: classOf(c.count, breaks), n: c.count },
-      geometry: { type: "Polygon", coordinates: [hexRing(c.q, c.r, hexRadius, g)] },
-    })),
+  const m = manifest.value;
+  if (!map?.getSource("hex") || !p || !s || !g || !m || mode.value !== "density") return;
+  const radius = HEX_PIXELS * metersPerPixel(Math.round(map.getZoom()), g.midLat);
+  const classes = THEMES[theme.value].ramp.length;
+  const token = ++hexToken;
+  // Binned in the worker when there is one; the previous cells stay up meanwhile.
+  void binHexAsync(p, s, m, radius).then((cells) => {
+    if (token !== hexToken || !map?.getSource("hex")) return;
+    hexRadius = radius;
+    const max = cells.reduce((n, c) => Math.max(n, c.count), 0);
+    const breaks = hexBreaks(max, classes);
+    setData("hex", {
+      type: "FeatureCollection",
+      features: cells.map((c) => ({
+        type: "Feature",
+        properties: { k: classOf(c.count, breaks), n: c.count },
+        geometry: { type: "Polygon", coordinates: [hexRing(c.q, c.r, radius, g)] },
+      })),
+    });
+    hexLegend.value = max > 0 ? { breaks, radius } : null;
   });
-  hexLegend.value = max > 0 ? { breaks, radius: hexRadius } : null;
 }
 
 /** Outline of an area as lng/lat corners, or null if it has none. */
@@ -446,12 +460,14 @@ export const mapApi = {
   resetView() {
     map?.easeTo({ center: ATLANTA, zoom: 10.4, bearing: 0, pitch: 0, duration: 600 });
   },
-  /** Frame a box given by its corners, e.g. the extent of a street. */
-  fitBox(west: number, south: number, east: number, north: number) {
+  /** Frame a street by its extent, given in quantized map steps as [minX, minY, maxX, maxY]. */
+  fitStreet([minX, minY, maxX, maxY]: readonly [number, number, number, number]) {
+    const g = geo.value;
+    if (!g) return;
     frame(
       [
-        [west, south],
-        [east, north],
+        [g.lng(minX), g.lat(minY)],
+        [g.lng(maxX), g.lat(maxY)],
       ],
       16.5,
     );

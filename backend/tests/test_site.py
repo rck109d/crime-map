@@ -5,10 +5,11 @@ import json
 import struct
 from array import array
 from datetime import datetime
+from itertools import accumulate
 
 from crimemap.cli import build_parser, load
 from crimemap.records import ATLANTA
-from crimemap.site import BBOX, COORD_STEPS, NO_COORD, build_site
+from crimemap.site import BBOX, COORD_STEPS, NO_COORD, build_site, content_hash
 
 NOW = datetime(2026, 11, 22, 17, 0, tzinfo=ATLANTA)
 
@@ -136,6 +137,13 @@ def test_rebuild_is_stable_and_clears_stale_files(tmp_path, layer):
     (out / "detail" / "1999-01.json").write_text("{}")
     again = build_site(data, out)
     assert again["build"] == first["build"]  # same data, same cache key
+    # Each file's own cache key is the hash of exactly what was written.
+    year = again["years"][0]
+    assert year["hash"] == content_hash((out / f"points-{year['year']}.bin").read_bytes())
+    for month in year["months"]:
+        detail = out / "detail" / f"{month['month']}.json"
+        assert month["hash"] == content_hash(detail.read_bytes())
+    assert again["searchHash"] == content_hash((out / "search.json").read_bytes())
     assert not (out / "points-1999.bin").exists()
     assert not (out / "detail" / "1999-01.json").exists()
 
@@ -160,7 +168,7 @@ def test_unclassified_records_get_their_own_group(tmp_path, layer, server, recor
 def test_search_index_groups_addresses_by_street():
     from collections import Counter
 
-    from crimemap.search_index import build_search_index, clean_address, number_addresses
+    from crimemap.search_index import AddressIds, build_search_index, clean_address
 
     assert clean_address("4305  CROSSWIND RD ") == "4305 CROSSWIND RD"
     counts = Counter(
@@ -173,16 +181,13 @@ def test_search_index_groups_addresses_by_street():
             "": 5,
         }
     )
-    ids = number_addresses(counts)
-    # Busiest real address first; placeholders share id 0 however common they are.
-    assert ids == {
-        "3393 PEACHTREE RD NE": 1,
-        "PRYOR ST / BASS ST": 2,
-        "64 HOGUE ST NE": 3,
-        "25 PEACHTREE RD NE": 4,
-        "N/A": 0,
-        "": 0,
-    }
+    addresses = AddressIds()
+    seen = ["3393 PEACHTREE RD NE", "N/A", "PRYOR ST / BASS ST", "", "64 HOGUE ST NE"]
+    seen += ["3393 PEACHTREE RD NE", "25 PEACHTREE RD NE", "N/A"]
+    # Numbered in the order first seen; placeholders share id 0 however common they are.
+    assert [addresses.id(a) for a in seen] == [1, 0, 2, 0, 3, 1, 4, 0]
+    assert addresses.counts["3393 PEACHTREE RD NE"] == 2
+    assert addresses.counts["N/A"] == 2
     places = {
         "3393 PEACHTREE RD NE": (1, 10, 20),
         "25 PEACHTREE RD NE": (4, 30, 40),
@@ -193,9 +198,19 @@ def test_search_index_groups_addresses_by_street():
     assert [s["n"] for s in index["streets"]] == ["PEACHTREE RD NE", "HOGUE ST NE"]
     peachtree = index["streets"][0]
     assert peachtree["c"] == 8
-    # number, x, y, incidents, id; sorted by house number
-    assert peachtree["a"] == [25, 30, 40, 1, 4, 3393, 10, 20, 7, 1]
-    assert index["crossings"] == [["PRYOR ST / BASS ST", 70, 80, 4, 2]]
+    # Sorted by house number; number and position as differences from the one before.
+    assert peachtree["h"] == [25, 3368]
+    assert peachtree["x"] == [30, -20]
+    assert peachtree["y"] == [40, -20]
+    assert peachtree["k"] == [1, 7]
+    assert peachtree["i"] == [4, 1]
+    assert index["crossings"] == {
+        "t": ["PRYOR ST / BASS ST"],
+        "x": [70],
+        "y": [80],
+        "k": [4],
+        "i": [2],
+    }
 
 
 def test_rows_carry_their_address_id_and_search_points_at_the_latest_position(
@@ -228,8 +243,9 @@ def test_rows_carry_their_address_id_and_search_points_at_the_latest_position(
     index = json.loads((out / "search.json").read_text())
     number, street = first["StreetAddress"].split(" ", 1)
     entry = next(s for s in index["streets"] if s["n"] == street)
-    at = entry["a"].index(int(number))
-    _, x, y, count, address_id = entry["a"][at : at + 5]
+    numbers, xs, ys = (list(accumulate(entry[k])) for k in ("h", "x", "y"))
+    at = numbers.index(int(number))
+    x, y, count, address_id = xs[at], ys[at], entry["k"][at], entry["i"][at]
     assert address_id == cols["address"][new_row]
     assert count == 2
     assert (x, y) == (cols["x"][new_row], cols["y"][new_row])  # where it is reported now

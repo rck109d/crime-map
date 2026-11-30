@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { coverageMask, overlaps } from "../data/coverage";
-import { applied, groupsOn, manifest, offenseSel, spans, summary, theme } from "../state";
+import { applied, groupsOn, manifest, offenseSel, spans, summary, theme, toggleOffense } from "../state";
 import { THEMES } from "../theme";
 import { fmt, fmt1 } from "./format";
 import { HourGrid } from "./HourGrid";
@@ -24,12 +24,6 @@ export function Overview() {
     .sort((a, b) => b.count - a.count);
   const top = offenses[0]?.count ?? 0;
   const shown = showAll ? offenses : offenses.slice(0, 8);
-  const toggle = (id: number) => {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    offenseSel.value = [...next].sort((a, b) => a - b);
-  };
 
   return (
     <>
@@ -80,7 +74,7 @@ export function Overview() {
               const dim = selected.size > 0 && !active;
               return (
                 <li key={o.id}>
-                  <button class={`bar-row ${dim ? "bar-dim" : ""}`} aria-pressed={active} onClick={() => toggle(o.id)}>
+                  <button class={`bar-row ${dim ? "bar-dim" : ""}`} aria-pressed={active} onClick={() => toggleOffense(o.id)}>
                     <span class="bar-name">
                       {active && <CheckIcon size={14} />}
                       {o.name}

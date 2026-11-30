@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .records import UNUSUAL_PARTITION, Row, partition_for, report_datetime, sort_key
+from .records import UNUSUAL_PARTITION, Row, freeze, partition_for, report_datetime, sort_key
 
 SOURCE_FILE = "source.json"
 
@@ -96,25 +96,25 @@ class Archive:
         """
         kept, dropped = [], []
         for row in self.all_rows():
-            dt = report_datetime(row)
-            (dropped if dt is not None and start <= dt < end else kept).append(row)
+            (dropped if _in_window(row, start, end) else kept).append(row)
         self._fill(kept + fresh, now)
         return dropped
 
     def rows_in_window(self, start: datetime, end: datetime) -> int:
-        n = 0
-        for row in self.all_rows():
-            dt = report_datetime(row)
-            if dt is not None and start <= dt < end:
-                n += 1
-        return n
+        return sum(1 for row in self.all_rows() if _in_window(row, start, end))
 
     def save(self) -> dict[str, tuple[int, int]]:
         """Write changed partitions; return {partition: (added, removed)}."""
         changes: dict[str, tuple[int, int]] = {}
         for part in sorted(set(self.partitions) | set(self._on_disk)):
-            rows = sorted(self.partitions.get(part, []), key=lambda r: sort_key(r, self.columns))
             old_cols, old_rows = self._on_disk.get(part, ([], []))
+            current = self.partitions.get(part, [])
+            # A refresh only touches the months in its window: every other
+            # partition still holds the very rows read from disk, in file order,
+            # so it is unchanged without sorting or comparing values.
+            if old_rows and old_cols == self.columns and _same_objects(current, old_rows):
+                continue
+            rows = sorted(current, key=lambda r: sort_key(r, self.columns))
             path = partition_path(self.dataset_dir, part)
             if not rows:
                 if path.exists():
@@ -124,8 +124,8 @@ class Archive:
                 if old_rows:
                     changes[part] = (0, len(old_rows))
                 continue
-            new_t = [_freeze(r, self.columns) for r in rows]
-            old_t = [_freeze(r, self.columns) for r in old_rows]
+            new_t = [freeze(r, self.columns) for r in rows]
+            old_t = [freeze(r, self.columns) for r in old_rows]
             if old_cols == self.columns and old_t == new_t:
                 continue
             new_c, old_c = Counter(new_t), Counter(old_t)
@@ -135,8 +135,14 @@ class Archive:
         return changes
 
 
-def _freeze(row: Row, columns: list[str]) -> tuple[str, ...]:
-    return tuple(row.get(c, "") for c in columns)
+def _same_objects(a: list[Row], b: list[Row]) -> bool:
+    return len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True))
+
+
+def _in_window(row: Row, start: datetime, end: datetime) -> bool:
+    """Whether a row's report date falls in [start, end); rows without one never do."""
+    dt = report_datetime(row)
+    return dt is not None and start <= dt < end
 
 
 def write_source_snapshot(dataset_dir: Path, layer_url: str, fields: list[dict]) -> None:

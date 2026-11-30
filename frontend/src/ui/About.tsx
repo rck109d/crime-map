@@ -13,25 +13,44 @@ const THEME_CHOICES: { id: ThemePref; label: string }[] = [
   { id: "dark", label: "Dark" },
 ];
 
+/** How a download is going; `done` and `total` count months of details fetched. */
+type ExportStatus =
+  | { state: "idle" }
+  | { state: "working"; done: number; total: number }
+  | { state: "saved"; count: number; format: "csv" | "kml" }
+  | { state: "failed" };
+
+function exportMessage(status: ExportStatus): string {
+  switch (status.state) {
+    case "idle":
+      return "CSV opens in a spreadsheet; KML opens in Google Earth and other map tools.";
+    case "working":
+      return status.total ? `Loading details: ${status.done} of ${status.total} months` : "Preparing…";
+    case "saved":
+      return `Saved ${plural(status.count, "incident")} as ${status.format.toUpperCase()}.`;
+    case "failed":
+      return "The download could not be prepared. Check your connection and try again.";
+  }
+}
+
 export function About({ open, onClose }: { open: boolean; onClose: () => void }) {
   const m = manifest.value;
   const cal = calendar.value;
   const s = summary.value;
-  const [status, setStatus] = useState<string | null>(null);
-  const [working, setWorking] = useState(false);
+  const [status, setStatus] = useState<ExportStatus>({ state: "idle" });
+  const working = status.state === "working";
   const total = s?.total ?? 0;
   const tooMany = total > EXPORT_LIMIT;
 
   const run = async (format: "csv" | "kml") => {
-    setWorking(true);
-    setStatus("Preparing…");
+    const count = total;
+    setStatus({ state: "working", done: 0, total: 0 });
     try {
-      await exportFiltered(format, (done, n) => setStatus(`Loading details: ${done} of ${n} months`));
-      setStatus(`Saved ${plural(total, "incident")} as ${format.toUpperCase()}.`);
+      await exportFiltered(format, (done, n) => setStatus({ state: "working", done, total: n }));
+      setStatus({ state: "saved", count, format });
     } catch {
-      setStatus("The download could not be prepared. Check your connection and try again.");
+      setStatus({ state: "failed" });
     }
-    setWorking(false);
   };
 
   return (
@@ -57,7 +76,7 @@ export function About({ open, onClose }: { open: boolean; onClose: () => void })
           </a>
         </div>
         <p class="fine" role="status">
-          {status ?? "CSV opens in a spreadsheet; KML opens in Google Earth and other map tools."}
+          {exportMessage(status)}
         </p>
 
         <h3>Appearance</h3>

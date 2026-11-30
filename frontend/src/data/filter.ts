@@ -80,10 +80,13 @@ export function summarize(points: Points, f: Filters, sizes: Sizes): Summary {
     npu: new Uint32Array(sizes.npus),
     zone: new Uint32Array(sizes.zones),
   };
+  const nhoodCounts = byArea.nhood;
+  const npuCounts = byArea.npu;
+  const zoneCounts = byArea.zone;
   const daily = new Uint32Array(days * GROUP_COUNT);
   const hourDow = new Uint32Array(7 * 24);
 
-  const { day, x, y, offense, group, flags, occHour, occDow } = points;
+  const { day, x, y, offense, group, flags, occHour, occDow, nhood, npu, zone } = points;
   const areaCol = f.area ? points[f.area.kind] : null;
   const areaId = f.area ? f.area.id : 0;
   const ring = f.polygon && f.polygon.length >= 3 ? f.polygon : null;
@@ -99,7 +102,12 @@ export function summarize(points: Points, f: Filters, sizes: Sizes): Summary {
       if (ry > maxY) maxY = ry;
     }
   }
+  // Lookup tables, so the row loop does no Set or array-of-boolean lookups:
+  // 1 for each offense the selection keeps, and for each group switched on.
   const selected = f.offenses;
+  const offenseOn = new Uint8Array(sizes.offenses).fill(selected ? 0 : 1);
+  if (selected) for (const o of selected) if (o < offenseOn.length) offenseOn[o] = 1;
+  const groupOn = Uint8Array.from({ length: GROUP_COUNT }, (_, g) => (f.groups[g] ? 1 : 0));
   let total = 0;
   let mapped = 0;
   let firearm = 0;
@@ -120,19 +128,17 @@ export function summarize(points: Points, f: Filters, sizes: Sizes): Summary {
     const g = group[i];
     const o = offense[i];
     const inArea = !areaCol || areaCol[i] === areaId;
-    const offenseOk = !selected || selected.has(o);
-    const categoryOk = offenseOk && f.groups[g];
+    const offenseOk = offenseOn[o];
 
     if (inArea) {
       byOffense[o]++;
       if (offenseOk) byGroup[g]++;
     }
-    if (categoryOk) {
-      byArea.nhood[points.nhood[i]]++;
-      byArea.npu[points.npu[i]]++;
-      byArea.zone[points.zone[i]]++;
-    }
-    if (!inArea || !categoryOk) continue;
+    if (!(offenseOk & groupOn[g])) continue;
+    nhoodCounts[nhood[i]]++;
+    npuCounts[npu[i]]++;
+    zoneCounts[zone[i]]++;
+    if (!inArea) continue;
 
     style[i] = g;
     total++;

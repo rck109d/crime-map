@@ -11,7 +11,15 @@ import { binHex, classOf, hexAt, hexBreaks, hexRing, rowsInHex } from "./hexbin"
 import { groupByIncident, incidentRun } from "./incidents";
 import { nominatimUrl, parseNominatim, parsePhoton, photonUrl } from "./places";
 import { convexHull } from "./hull";
-import { displayName, searchAreas, searchPlaces, streetFilter, tokenize, type SearchIndex } from "./search";
+import {
+  decodeSearchIndex,
+  displayName,
+  searchAreas,
+  searchPlaces,
+  streetFilter,
+  tokenize,
+  type SearchIndex,
+} from "./search";
 import { autoSmoothing, gaussianSmooth, niceTicks, smoothingChoices } from "./smooth";
 import {
   FLAG_FAMILY,
@@ -253,6 +261,20 @@ describe("geometry", () => {
     const [q, r] = hexAt(geo.x((ring[0][0] + ring[3][0]) / 2) * geo.mPerX, geo.y((ring[0][1] + ring[3][1]) / 2) * geo.mPerY, 200);
     expect([q, r]).toEqual([top.q, top.r]);
   });
+  it("bins the same way whether it counts in an array or in a map", () => {
+    const s = summarize(points, all, sizes);
+    // 200 m fits the array; 0.01 m makes the grid far too large for one.
+    for (const radius of [200, 0.01]) {
+      const expected = new Map<string, number>();
+      for (let i = s.i0; i < s.i1; i++) {
+        if (s.style[i] === HIDDEN || points.x[i] === NO_COORD) continue;
+        const key = hexAt(points.x[i] * geo.mPerX, points.y[i] * geo.mPerY, radius).join();
+        expected.set(key, (expected.get(key) ?? 0) + 1);
+      }
+      const got = new Map(binHex(points, s, geo, radius).map((c) => [`${c.q},${c.r}`, c.count]));
+      expect(got).toEqual(expected);
+    }
+  });
   it("builds increasing class breaks", () => {
     expect(hexBreaks(100, 5)).toEqual([4, 16, 36, 64, 100]);
     expect(hexBreaks(2, 5)).toEqual([1, 2]);
@@ -272,6 +294,37 @@ describe("smoothing", () => {
     expect(out[5]).toBeGreaterThan(out[4]);
     expect(out[4]).toBeCloseTo(out[6], 12);
     expect(out.reduce((a, b) => a + b)).toBeCloseTo(10, 1);
+  });
+  it("gives the same result through the FFT as by summing directly", () => {
+    // The definition, summed plainly: the weighted mean over covered days within 3 radii.
+    const reference = (values: number[], radius: number, covered: number[]) =>
+      values.map((_, i) => {
+        if (!covered[i]) return NaN;
+        const reach = Math.ceil(radius * 3);
+        let sum = 0;
+        let wsum = 0;
+        for (let j = Math.max(0, i - reach); j <= Math.min(values.length - 1, i + reach); j++) {
+          if (!covered[j]) continue;
+          const w = Math.exp(-(((j - i) / radius) ** 2) / 2);
+          sum += values[j] * w;
+          wsum += w;
+        }
+        return sum / wsum;
+      });
+    let seed = 7;
+    const random = () => (seed = (seed * 16_807) % 2_147_483_647) / 2_147_483_647;
+    const values = Array.from({ length: 1_500 }, () => Math.floor(random() * 40));
+    const gap = values.map((_, i) => (i > 400 && i < 520 ? 0 : 1));
+    const full = values.map(() => 1);
+    for (const radius of [20, 90, 365]) {
+      for (const covered of [gap, full]) {
+        const got = gaussianSmooth(values, radius, covered);
+        const want = reference(values, radius, covered);
+        want.forEach((w, i) => (Number.isNaN(w) ? expect(got[i]).toBeNaN() : expect(got[i]).toBeCloseTo(w, 9)));
+      }
+    }
+    // Zeros stay zero rather than a rounding hair below.
+    expect(Math.min(...gaussianSmooth([...Array(300).fill(0), 5], 30))).toBe(0);
   });
   it("returns the input when the radius is zero", () => {
     expect([...gaussianSmooth([1, 2, 3], 0)]).toEqual([1, 2, 3]);
@@ -457,6 +510,18 @@ describe("search", () => {
   };
   const areas = { nhoods: ["", "Midtown", "Peachtree Hills", "Downtown"], npus: ["", "E", "M"], zones: ["", "Zone 5"] };
 
+  it("rebuilds the index rows from the stored columns and differences", () => {
+    const stored = {
+      version: 2,
+      streets: [{ n: "PEACHTREE RD NE", c: 8, h: [25, 3368], x: [30, -20], y: [40, -20], k: [1, 7], i: [4, 1] }],
+      crossings: { t: ["PRYOR ST / BASS ST"], x: [70], y: [80], k: [4], i: [2] },
+    };
+    expect(decodeSearchIndex(stored)).toEqual({
+      streets: [{ n: "PEACHTREE RD NE", c: 8, a: [25, 30, 40, 1, 4, 3393, 10, 20, 7, 1] }],
+      crossings: [["PRYOR ST / BASS ST", 70, 80, 4, 2]],
+    });
+    expect(() => decodeSearchIndex({ ...stored, version: 1 })).toThrow(/Reload/);
+  });
   it("tokenizes with abbreviations and without filler", () => {
     expect(tokenize(" 3393  Peachtree Road, northeast ")).toEqual(["3393", "PEACHTREE", "RD", "NE"]);
     expect(tokenize("peachtree & 10th")).toEqual(["PEACHTREE", "10TH"]);

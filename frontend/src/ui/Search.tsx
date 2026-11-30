@@ -53,6 +53,21 @@ interface Remote {
 }
 const NOTHING: Remote = { state: "idle", query: "", hits: [] };
 
+/**
+ * What the dialog shows: nothing, the search form, or the question of whether
+ * to drop location filters before going to a picked result.
+ */
+type View = { kind: "closed" } | { kind: "search" } | { kind: "confirm"; pending: Pending };
+const CLOSED: View = { kind: "closed" };
+const SEARCH: View = { kind: "search" };
+
+/** The local street and address index, fetched the first time Local search is used. */
+type LocalIndex =
+  | { state: "idle" }
+  | { state: "loading" }
+  | { state: "ready"; index: SearchIndex }
+  | { state: "failed" };
+
 /** A picked result waiting on the question of whether to drop location filters first. */
 interface Pending {
   title: string;
@@ -77,16 +92,19 @@ function readMode(): Mode {
 export function Search() {
   const m = manifest.value;
   const g = geo.value;
-  const [open, setOpen] = useState(false);
+  const [view, setView] = useState<View>(CLOSED);
+  const open = view.kind !== "closed";
+  const pending = view.kind === "confirm" ? view.pending : null;
   const [mode, setMode] = useState<Mode>(readMode);
   const [query, setQuery] = useState("");
-  const [index, setIndex] = useState<SearchIndex | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [local, setLocal] = useState<LocalIndex>({ state: "idle" });
+  const index = local.state === "ready" ? local.index : null;
   const [remote, setRemote] = useState<Remote>(NOTHING);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
-  const [pending, setPending] = useState<Pending | null>(null);
+  /** A Nominatim request held back to keep to its rate limit. */
+  const queued = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastNominatim = useRef(0);
   const shownMode = useRef<Mode>(mode);
   const info = MODES.find((x) => x.id === mode)!;
@@ -101,17 +119,27 @@ export function Search() {
     if (!open && el.open) el.close();
   }, [open]);
 
-  // The local index is only needed once someone searches locally, so it is fetched on first use.
+  // The local index is only needed once someone searches locally, so it is
+  // fetched on first use; after a failure, reopening search tries again.
   useEffect(() => {
-    if (open && mode === "local" && !index && m) {
-      setFailed(false);
-      loadSearchIndex(m).then(setIndex, () => setFailed(true));
+    if (open && mode === "local" && (local.state === "idle" || local.state === "failed") && m) {
+      setLocal({ state: "loading" });
+      loadSearchIndex(m).then(
+        (loaded) => setLocal({ state: "ready", index: loaded }),
+        () => setLocal({ state: "failed" }),
+      );
     }
   }, [open, mode]);
 
+  /** Drop any outside request in flight or waiting its turn, so its answer never lands. */
+  const cancelRemote = () => {
+    request.current?.abort();
+    clearTimeout(queued.current);
+  };
+
   const ask = async (service: "photon" | "nominatim", wanted: string) => {
     if (!m) return;
-    request.current?.abort();
+    cancelRemote();
     const controller = new AbortController();
     request.current = controller;
     setRemote((previous) => ({ ...previous, state: "loading" }));
@@ -131,7 +159,7 @@ export function Search() {
   // in the box when its tab is chosen. Nominatim is never asked from here: its
   // results belong to the text that was searched, so editing clears them.
   useEffect(() => {
-    request.current?.abort();
+    cancelRemote();
     const switched = shownMode.current !== mode;
     shownMode.current = mode;
     if (!open || mode !== "photon" || text.length < MIN_REMOTE_LENGTH) {
@@ -154,10 +182,9 @@ export function Search() {
   const remoteHits = remote.hits;
 
   const close = () => {
-    request.current?.abort();
-    setOpen(false);
+    cancelRemote();
+    setView(CLOSED);
     setQuery("");
-    setPending(null);
   };
 
   /**
@@ -179,7 +206,7 @@ export function Search() {
       go();
       return;
     }
-    setPending({ title, filters, dropArea, dropStreet, go });
+    setView({ kind: "confirm", pending: { title, filters, dropArea, dropStreet, go } });
   };
 
   const settle = (remove: boolean) => {
@@ -214,10 +241,9 @@ export function Search() {
       });
     } else if (hit.kind === "street") {
       // Show only this street's incidents, outline it, and frame it.
-      const [minX, minY, maxX, maxY] = hit.box;
       goTo(displayName(hit.label), "street", () => {
         street.value = index ? streetFilter(index, hit.label) : null;
-        mapApi.fitBox(g.lng(minX), g.lat(minY), g.lng(maxX), g.lat(maxY));
+        mapApi.fitStreet(hit.box);
       });
     } else {
       const label = displayName(hit.label);
@@ -239,13 +265,13 @@ export function Search() {
       const wait = Math.max(0, lastNominatim.current + NOMINATIM_INTERVAL_MS - Date.now());
       lastNominatim.current = Date.now() + wait;
       setRemote((previous) => ({ ...previous, state: "loading" }));
-      setTimeout(() => void ask("nominatim", text), wait);
+      queued.current = setTimeout(() => void ask("nominatim", text), wait);
     }
   };
 
   return (
     <>
-      <button class="icon-button" onClick={() => setOpen(true)} aria-label="Search the map">
+      <button class="icon-button" onClick={() => setView(SEARCH)} aria-label="Search the map">
         <SearchIcon />
       </button>
       <dialog
@@ -256,7 +282,7 @@ export function Search() {
           if (e.target === dialog.current) close(); // click on the backdrop
         }}
       >
-        {open && pending && (
+        {pending && (
           <div class="dialog-body search-confirm" role="alertdialog" aria-labelledby="search-confirm-title">
             <h2 id="search-confirm-title">
               Remove {pending.filters.length > 1 ? "your location filters" : "your location filter"}?
@@ -273,13 +299,13 @@ export function Search() {
               <button type="button" class="button button-quiet" onClick={() => settle(false)}>
                 Keep and go
               </button>
-              <button type="button" class="button button-quiet" onClick={() => setPending(null)}>
+              <button type="button" class="button button-quiet" onClick={() => setView(SEARCH)}>
                 Back
               </button>
             </div>
           </div>
         )}
-        {open && !pending && (
+        {view.kind === "search" && (
           <form
             class="dialog-body"
             role="search"
@@ -348,8 +374,8 @@ export function Search() {
                       incident reports. For a business or landmark, try the Photon or Nominatim tab.
                     </p>
                   )}
-                  {text && !index && !failed && <p class="fine">Loading streets and addresses…</p>}
-                  {failed && <p class="fine">Streets and addresses could not be loaded. Close search and try again.</p>}
+                  {text && !index && local.state !== "failed" && <p class="fine">Loading streets and addresses…</p>}
+                  {local.state === "failed" && <p class="fine">Streets and addresses could not be loaded. Close search and try again.</p>}
                   {!text && (
                     <p class="fine">
                       Try a street (“Ponce de Leon”), an address (“3393 Peachtree”), an intersection (“Peachtree 10th”)

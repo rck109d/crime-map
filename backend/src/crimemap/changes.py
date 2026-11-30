@@ -22,7 +22,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from .records import KEY_FIELDS, Row, row_key, sort_key
+from .records import KEY_FIELDS, Row, freeze, row_key, sort_key
 from .store import read_csv, write_csv
 
 DATASET = "nibrs-changes"
@@ -44,14 +44,11 @@ def diff_rows(dropped: list[Row], fresh: list[Row], columns: list[str]) -> list[
     if not columns:
         return []
 
-    def freeze(row: Row) -> tuple[str, ...]:
-        return tuple(row.get(c, "") for c in columns)
-
-    fresh_counts = Counter(freeze(r) for r in fresh)
+    fresh_counts = Counter(freeze(r, columns) for r in fresh)
     unmatched = Counter(fresh_counts)
     gone: list[Row] = []
     for row in dropped:
-        frozen = freeze(row)
+        frozen = freeze(row, columns)
         if unmatched[frozen] > 0:
             unmatched[frozen] -= 1
         else:
@@ -62,7 +59,7 @@ def diff_rows(dropped: list[Row], fresh: list[Row], columns: list[str]) -> list[
     # Fresh rows with no identical archived row: candidates for "the new version of".
     appeared: dict[tuple[str, ...], list[Row]] = {}
     for row in sorted(fresh, key=lambda r: sort_key(r, columns)):
-        frozen = freeze(row)
+        frozen = freeze(row, columns)
         if unmatched[frozen] > 0:
             unmatched[frozen] -= 1
             appeared.setdefault(row_key(row), []).append(row)
@@ -72,7 +69,7 @@ def diff_rows(dropped: list[Row], fresh: list[Row], columns: list[str]) -> list[
     entries: list[Entry] = []
     for row in sorted(gone, key=lambda r: sort_key(r, columns)):
         successors = appeared.get(row_key(row))
-        if fresh_counts[freeze(row)] > 0:
+        if fresh_counts[freeze(row, columns)] > 0:
             entries.append(("duplicate_removed", row, {}))
         elif successors:
             new = successors.pop(0)

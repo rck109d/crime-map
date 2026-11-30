@@ -144,11 +144,10 @@ export function SelectionList() {
     setStreetState("loading");
     try {
       const found = streetFilter(await loadSearchIndex(m), name);
-      if (!found || !g) return setStreetState("failed");
+      if (!found) return setStreetState("failed");
       setStreetState("idle");
       street.value = found; // every count changes, which also closes this list
-      const [minX, minY, maxX, maxY] = found.box;
-      mapApi.fitBox(g.lng(minX), g.lat(minY), g.lng(maxX), g.lat(maxY));
+      mapApi.fitStreet(found.box);
     } catch {
       setStreetState("failed");
     }

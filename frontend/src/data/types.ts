@@ -14,11 +14,15 @@ export interface MonthInfo {
   /** "YYYY-MM" */
   month: string;
   count: number;
+  /** Content hash of detail/YYYY-MM.json, its cache key (absent from older manifests). */
+  hash?: string;
 }
 
 export interface YearInfo {
   year: number;
   count: number;
+  /** Content hash of points-YYYY.bin, its cache key (absent from older manifests). */
+  hash?: string;
   months: MonthInfo[];
 }
 
@@ -32,7 +36,10 @@ export interface Coverage {
 
 export interface Manifest {
   version: number;
+  /** Hash over every file; the cache key for any file without its own hash. */
   build: string;
+  /** Content hash of search.json. */
+  searchHash?: string;
   /** ISO date that day index 0 refers to. */
   epoch: string;
   /** Latest report date in the data, ISO. */

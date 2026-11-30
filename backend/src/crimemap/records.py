@@ -62,6 +62,11 @@ def normalize(attributes: dict[str, object], field_types: dict[str, str]) -> Row
     return row
 
 
+def freeze(row: Row, columns: list[str]) -> tuple[str, ...]:
+    """A row's values in `columns` order, hashable, for comparing rows exactly."""
+    return tuple(row.get(c, "") for c in columns)
+
+
 def row_key(row: Row) -> tuple[str, ...]:
     return tuple(row.get(f, "") for f in KEY_FIELDS)
 

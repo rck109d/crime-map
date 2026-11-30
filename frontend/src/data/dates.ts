@@ -2,7 +2,7 @@
 
 const MS_PER_DAY = 86_400_000;
 
-export function isoToUtcMs(iso: string): number {
+function isoToUtcMs(iso: string): number {
   const [y, m, d] = iso.split("-").map(Number);
   return Date.UTC(y, m - 1, d);
 }

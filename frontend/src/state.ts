@@ -1,6 +1,7 @@
-import { computed, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal } from "@preact/signals";
 import { coverageSpans, type Span } from "./data/coverage";
 import { makeCalendar, type Calendar } from "./data/dates";
+import { summarizeAsync, shareWithWorker } from "./data/compute";
 import { incidentsByAddress, summarize, type AreaKind, type Filters, type Summary } from "./data/filter";
 import { combineYears } from "./data/format";
 import { makeGeo, type Geo } from "./data/geo";
@@ -16,6 +17,7 @@ import {
   type Points,
 } from "./data/types";
 import type { ThemeName } from "./theme";
+import { formatLink, parseLink, parseView, type LinkState, type MapPosition, type ParsedLink } from "./url";
 
 export type Preset = "7d" | "30d" | "90d" | "ytd" | "1y" | "all" | "custom";
 export interface DayRange {
@@ -62,9 +64,27 @@ export const PRESETS: { id: Exclude<Preset, "custom">; label: string }[] = [
 // --- loaded data -----------------------------------------------------------
 export const manifest = signal<Manifest | null>(null);
 export const points = signal<Points | null>(null);
-export const loadError = signal<string | null>(null);
+
+/**
+ * Where loading stands. Every change goes through `start`, `setRange` and
+ * `dismissLoadFailure`, so each state below is the only one the UI can be in:
+ *
+ *   starting ─▶ loading ─▶ ready ◀─▶ loading
+ *      │           │         ▲
+ *      ▼           ▼         │ dismissLoadFailure (data from before is still shown)
+ *   failed ◀───────┴─────────┘
+ *
+ * "failed" with `retry: null` means the manifest itself did not load, so only a
+ * page reload can help; otherwise `retry` is the range to ask for again.
+ */
+export type LoadStatus =
+  | { phase: "starting" }
+  | { phase: "ready" }
+  | { phase: "loading"; range: DayRange }
+  | { phase: "failed"; message: string; retry: DayRange | null };
+export const loadStatus = signal<LoadStatus>({ phase: "starting" });
 /** True while the files for a newly requested date range are downloading. */
-export const busy = signal(false);
+export const busy = computed(() => loadStatus.value.phase === "loading");
 
 export const calendar = computed<Calendar | null>(() =>
   manifest.value ? makeCalendar(manifest.value.epoch) : null,
@@ -79,9 +99,13 @@ export const lastDay = computed(() =>
 );
 
 // --- filters ---------------------------------------------------------------
-/** What the user asked for; `applied` follows once its data has loaded. */
-export const requested = signal<DayRange>({ preset: "90d", d0: 0, d1: 0 });
+/** The range the data on screen covers. */
 export const applied = signal<DayRange>({ preset: "90d", d0: 0, d1: 0 });
+/** The range being loaded, or else the one shown: what the date chip names. */
+export const requested = computed<DayRange>(() => {
+  const s = loadStatus.value;
+  return s.phase === "loading" ? s.range : applied.value;
+});
 export const groupsOn = signal<boolean[]>(Array(GROUP_COUNT).fill(true));
 export const offenseSel = signal<number[]>([]);
 export const area = signal<{ kind: AreaKind; id: number } | null>(null);
@@ -108,12 +132,7 @@ export const theme = computed<ThemeName>(() =>
   themePref.value === "auto" ? (systemDark.value ? "dark" : "light") : themePref.value,
 );
 /** Map position; the starting value comes straight from the URL so the map can open there. */
-export const mapView = signal<{ lng: number; lat: number; zoom: number } | null>(readView());
-
-function readView() {
-  const v = new URLSearchParams(location.hash.slice(1)).get("v")?.split(",").map(Number);
-  return v && v.length === 3 && v.every(Number.isFinite) ? { lat: v[0], lng: v[1], zoom: v[2] } : null;
-}
+export const mapView = signal<MapPosition | null>(parseView(location.hash));
 
 function matchDark() {
   return typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
@@ -165,16 +184,39 @@ export const filters = computed<Filters | null>(() => {
   };
 });
 
+/** The latest summary, with the table its row indexes refer to. */
+const counted = signal<{ points: Points; summary: Summary } | null>(null);
+
+/**
+ * Counts under the current filters. A new table (another date range) is
+ * counted at once, here, so the summary never refers to rows of a table that
+ * is no longer shown. Filter changes on the same table are counted in a worker
+ * when there is one: until its answer comes, the previous summary stays up.
+ */
 export const summary = computed<Summary | null>(() => {
+  const c = counted.value;
+  return c && c.points === points.value ? c.summary : null;
+});
+
+let countToken = 0;
+effect(() => {
   const m = manifest.value;
   const p = points.value;
   const f = filters.value;
-  if (!m || !p || !f) return null;
-  return summarize(p, f, {
-    offenses: m.offenses.length,
-    nhoods: m.nhoods.length,
-    npus: m.npus.length,
-    zones: m.zones.length,
+  const token = ++countToken;
+  if (!m || !p || !f) {
+    counted.value = null;
+    return;
+  }
+  const sizes = { offenses: m.offenses.length, nhoods: m.nhoods.length, npus: m.npus.length, zones: m.zones.length };
+  const previous = counted.peek();
+  if (!shareWithWorker(p) || !previous || previous.points !== p) {
+    counted.value = { points: p, summary: summarize(p, f, sizes) };
+    return;
+  }
+  void summarizeAsync(p, f, sizes).then((s) => {
+    // Only the newest request's answer is shown.
+    if (token === countToken) counted.value = { points: p, summary: s };
   });
 });
 
@@ -196,6 +238,13 @@ export const activeFilterCount = computed(
     (part1Only.value ? 1 : 0) +
     (groupsOn.value.every(Boolean) ? 0 : 1),
 );
+
+/** Add an offense to the offense filter, or take it out if it is already there. */
+export function toggleOffense(id: number) {
+  const next = new Set(offenseSel.value);
+  if (!next.delete(id)) next.add(id);
+  offenseSel.value = [...next].sort((a, b) => a - b);
+}
 
 export function clearFilters() {
   offenseSel.value = [];
@@ -244,7 +293,6 @@ export async function setRange(range: DayRange) {
   const d1 = Math.min(Math.max(range.d1, 0), lastDay.value);
   const d0 = Math.min(Math.max(range.d0, 0), d1);
   const next = { preset: range.preset, d0, d1 };
-  requested.value = next;
 
   const available = new Set(m.years.map((y) => y.year));
   const needed: number[] = [];
@@ -252,40 +300,52 @@ export async function setRange(range: DayRange) {
   const missing = needed.filter((y) => !yearCache.has(y));
   const token = ++loadToken;
   if (missing.length) {
-    busy.value = true;
+    loadStatus.value = { phase: "loading", range: next };
     try {
       const loaded = await Promise.all(missing.map((y) => loadYear(m, y)));
       missing.forEach((y, i) => yearCache.set(y, loaded[i]));
     } catch (err) {
-      if (token === loadToken) {
-        busy.value = false;
-        loadError.value = err instanceof Error ? err.message : String(err);
-      }
+      if (token === loadToken) loadStatus.value = { phase: "failed", message: errorText(err), retry: next };
       return;
     }
     if (token !== loadToken) return; // a newer request superseded this one
-    points.value = combineYears(m, yearCache);
   }
-  loadError.value = null;
-  busy.value = false;
-  applied.value = next;
+  batch(() => {
+    // A superseded request can leave years in the cache that never reached the
+    // table, so check the table itself rather than whether anything downloaded.
+    const shown = points.value;
+    if (!shown || needed.some((y) => !shown.years.includes(y))) points.value = combineYears(m, yearCache);
+    loadStatus.value = { phase: "ready" };
+    applied.value = next;
+  });
+}
+
+/** Close a failed range load and carry on with the data already shown. */
+export function dismissLoadFailure() {
+  if (loadStatus.value.phase === "failed" && points.value) loadStatus.value = { phase: "ready" };
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 export async function start() {
   try {
     manifest.value = await loadManifest();
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : String(err);
+    loadStatus.value = { phase: "failed", message: errorText(err), retry: null };
     return;
   }
-  const fromUrl = readUrl();
-  const valid = fromUrl && Number.isFinite(fromUrl.d0) && Number.isFinite(fromUrl.d1);
-  await setRange(valid ? fromUrl : resolvePreset("90d"));
+  const link = parseLink(location.hash, manifest.value, calendar.value!);
+  applyLink(link);
+  const r = link.range;
+  const fromLink: DayRange | null = !r ? null : typeof r === "string" ? resolvePreset(r) : { preset: "custom", ...r };
+  const valid = fromLink && Number.isFinite(fromLink.d0) && Number.isFinite(fromLink.d1);
+  await setRange(valid ? fromLink : resolvePreset("90d"));
   // A street in the link needs the search index to turn its name into addresses.
-  const wanted = new URLSearchParams(location.hash.slice(1)).get("s");
-  if (wanted) {
+  if (link.street) {
     try {
-      street.value = streetFilter(await loadSearchIndex(manifest.value), wanted);
+      street.value = streetFilter(await loadSearchIndex(manifest.value), link.street);
     } catch {
       // Without the index the link still opens, just without its street filter.
     }
@@ -293,93 +353,43 @@ export async function start() {
   urlReady = true;
 }
 
-// --- shareable URL ---------------------------------------------------------
+// --- shareable URL (format in url.ts) --------------------------------------
 let urlReady = false;
 
-function readUrl(): DayRange | null {
-  const m = manifest.value!;
-  const cal = calendar.value!;
-  const q = new URLSearchParams(location.hash.slice(1));
-  const g = q.get("g");
-  if (g && /^[01]{4}$/.test(g)) groupsOn.value = [...g].map((c) => c === "1");
-  const o = q.get("o");
-  if (o) {
-    const codes = new Set(o.split(","));
-    offenseSel.value = m.offenses.flatMap((info, i) => (codes.has(info.code) ? [i] : []));
+/** Set the filters and view a link asks for. The range and street are loaded by `start`. */
+function applyLink(link: ParsedLink) {
+  if (link.groups) groupsOn.value = link.groups;
+  if (link.offenses) offenseSel.value = link.offenses;
+  if (link.area) {
+    area.value = link.area;
+    areaKind.value = link.area.kind;
   }
-  const a = q.get("a");
-  if (a) {
-    const [kind, ...rest] = a.split(":");
-    const lists = { nhood: m.nhoods, npu: m.npus, zone: m.zones };
-    if (kind === "nhood" || kind === "npu" || kind === "zone") {
-      const id = lists[kind].indexOf(rest.join(":"));
-      if (id >= 0) {
-        area.value = { kind, id };
-        areaKind.value = kind;
-      }
-    }
-  }
-  const p = q.get("p");
-  if (p) {
-    const ring = p.split(";").map((pair) => pair.split(",").map(Number) as LngLat);
-    if (ring.length >= 3 && ring.every((c) => c.length === 2 && c.every(Number.isFinite))) {
-      polygon.value = ring;
-    }
-  }
-  if (q.get("f") === "1") firearmOnly.value = true;
-  if (q.get("fv") === "1") familyOnly.value = true;
-  if (q.get("p1") === "1") part1Only.value = true;
-  if (q.get("m") === "density") mode.value = "density";
-  const t = q.get("t");
-  if (t === "trends" || t === "areas") tab.value = t;
-  const r = q.get("r");
-  if (r) {
-    const preset = PRESETS.find((x) => x.id === r);
-    if (preset) return resolvePreset(preset.id);
-    const m2 = /^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})$/.exec(r);
-    if (m2) return { preset: "custom", d0: cal.dayOf(m2[1]), d1: cal.dayOf(m2[2]) };
-  }
-  return null;
+  if (link.polygon) polygon.value = link.polygon;
+  if (link.firearm) firearmOnly.value = true;
+  if (link.family) familyOnly.value = true;
+  if (link.part1) part1Only.value = true;
+  if (link.mode) mode.value = link.mode;
+  if (link.tab) tab.value = link.tab;
 }
 
 effect(() => {
   const m = manifest.value;
   const cal = calendar.value;
   // Read every signal the URL reflects, so changes to any of them re-run this.
-  const r = applied.value;
-  const state = {
-    g: groupsOn.value,
-    o: offenseSel.value,
-    a: area.value,
-    p: polygon.value,
-    s: street.value,
-    f: firearmOnly.value,
-    fv: familyOnly.value,
-    p1: part1Only.value,
-    m: mode.value,
-    t: tab.value,
-    v: mapView.value,
+  const state: LinkState = {
+    range: applied.value,
+    groups: groupsOn.value,
+    offenses: offenseSel.value,
+    area: area.value,
+    polygon: polygon.value,
+    street: street.value?.name ?? null,
+    firearm: firearmOnly.value,
+    family: familyOnly.value,
+    part1: part1Only.value,
+    mode: mode.value,
+    tab: tab.value,
+    view: mapView.value,
   };
   if (!urlReady || !m || !cal) return;
-  const q = new URLSearchParams();
-  q.set("r", r.preset === "custom" ? `${cal.iso(r.d0)}_${cal.iso(r.d1)}` : r.preset);
-  if (!state.g.every(Boolean)) q.set("g", state.g.map((b) => (b ? "1" : "0")).join(""));
-  if (state.o.length) q.set("o", state.o.map((i) => m.offenses[i].code).join(","));
-  if (state.a) {
-    const lists = { nhood: m.nhoods, npu: m.npus, zone: m.zones };
-    q.set("a", `${state.a.kind}:${lists[state.a.kind][state.a.id]}`);
-  }
-  if (state.p) q.set("p", state.p.map(([x, y]) => `${x.toFixed(5)},${y.toFixed(5)}`).join(";"));
-  if (state.s) q.set("s", state.s.name);
-  if (state.f) q.set("f", "1");
-  if (state.fv) q.set("fv", "1");
-  if (state.p1) q.set("p1", "1");
-  if (state.m !== "points") q.set("m", state.m);
-  if (state.t !== "overview") q.set("t", state.t);
-  if (state.v) {
-    q.set("v", `${state.v.lat.toFixed(4)},${state.v.lng.toFixed(4)},${state.v.zoom.toFixed(2)}`);
-  }
-  // Keep the hash readable: these characters are safe unescaped in a fragment.
-  const hash = q.toString().replace(/%2C/g, ",").replace(/%3A/g, ":").replace(/%3B/g, ";");
-  history.replaceState(null, "", `#${hash}`);
+  history.replaceState(null, "", `#${formatLink(state, m, cal)}`);
 });

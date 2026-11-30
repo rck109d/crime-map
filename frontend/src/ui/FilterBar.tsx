@@ -1,11 +1,12 @@
 import type { Signal } from "@preact/signals";
 import { useMemo, useState } from "preact/hooks";
+import { areaName } from "../data/areas";
 import { formatLong, formatRange } from "../data/dates";
 import { displayName } from "../data/search";
 import {
   activeFilterCount,
-  applied,
   area,
+  busy,
   calendar,
   clearFilters,
   familyOnly,
@@ -23,13 +24,14 @@ import {
   street,
   summary,
   theme,
+  toggleOffense,
 } from "../state";
 import { GROUP_LONG_LABELS, GROUP_ORDER, THEMES } from "../theme";
 import { Dialog } from "./Dialog";
 import { fmt } from "./format";
 import { CalendarIcon, CheckIcon, ChevronDown, CloseIcon } from "./icons";
 
-export function rangeLabel(): string {
+function rangeLabel(): string {
   const r = requested.value;
   const cal = calendar.value;
   if (r.preset !== "custom") return PRESETS.find((p) => p.id === r.preset)!.label;
@@ -39,10 +41,7 @@ export function rangeLabel(): string {
 export function areaLabel(): string {
   const a = area.value;
   const m = manifest.value;
-  if (!a || !m) return "";
-  const name = { nhood: m.nhoods, npu: m.npus, zone: m.zones }[a.kind][a.id];
-  if (!name) return "Area not recorded";
-  return a.kind === "npu" ? `NPU ${name}` : name;
+  return a && m ? areaName(m, a.kind, a.id) : "";
 }
 
 export function FilterBar() {
@@ -240,12 +239,6 @@ function OffenseDialog({ open, onClose }: { open: boolean; onClose: () => void }
     );
   }, [m, s, query]);
   if (!m) return null;
-  const toggle = (id: number) => {
-    const next = new Set(sel);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    offenseSel.value = [...next].sort((a, b) => a - b);
-  };
   return (
     <Dialog
       title="Offenses"
@@ -285,7 +278,7 @@ function OffenseDialog({ open, onClose }: { open: boolean; onClose: () => void }
               {list.map((o) => (
                 <li key={o.id}>
                   <label class="row">
-                    <input type="checkbox" checked={sel.has(o.id)} onChange={() => toggle(o.id)} />
+                    <input type="checkbox" checked={sel.has(o.id)} onChange={() => toggleOffense(o.id)} />
                     <span class="row-main">
                       {o.name}
                       {o.part1 && <span class="tag">Part I</span>}
@@ -300,7 +293,7 @@ function OffenseDialog({ open, onClose }: { open: boolean; onClose: () => void }
       )}
       <p class="fine">
         “Part I” marks the offenses the Part I only filter keeps. Counts are for {rangeLabel().toLowerCase()}
-        {applied.value !== requested.value ? " (loading…)" : ""} with your other filters applied.
+        {busy.value ? " (loading…)" : ""} with your other filters applied.
       </p>
     </Dialog>
   );

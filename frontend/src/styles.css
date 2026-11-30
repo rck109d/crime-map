@@ -1305,6 +1305,10 @@ tbody tr:last-child > * {
   gap: 8px;
   align-items: center;
 }
+.notice .button-row {
+  justify-content: center;
+  margin-top: 0;
+}
 .notice-quiet {
   width: auto;
   padding: 10px 16px;

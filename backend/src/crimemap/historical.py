@@ -30,8 +30,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .arcgis import Layer
-from .records import ATLANTA, Row, format_value
-from .store import write_csv
+from .records import ATLANTA, UNUSUAL_PARTITION, Row, format_value
+from .store import partition_path, write_csv
 
 DATASET = "historical"
 BASE_URL = "https://services3.arcgis.com/Et5Qfajgiyosiw4d/arcgis/rest/services/"
@@ -450,7 +450,9 @@ def fetch(layer: Layer) -> list[dict]:
     return rows
 
 
-def sort_key(row: Row) -> tuple[str, ...]:
+def _row_order(row: Row) -> tuple[str, ...]:
+    # Not records.sort_key: ties here break on the row's own field order, and
+    # changing that would reorder (and so rewrite) the committed historical files.
     return (row["ReportDate"], row["IncidentNumber"], row["NibrsUcrCode"], *row.values())
 
 
@@ -458,21 +460,16 @@ def write_dataset(rows: list[Row], data_dir: Path) -> dict[str, int]:
     """Write data/historical/ from converted rows; returns counts for the summary."""
     by_month: dict[str, list[Row]] = {}
     for row in rows:
-        key = row["ReportDate"][:7] if row["ReportDate"] else "unusual-dates"
+        key = row["ReportDate"][:7] if row["ReportDate"] else UNUSUAL_PARTITION
         by_month.setdefault(key, []).append(row)
     dataset_dir = data_dir / DATASET
     for stale in [*dataset_dir.glob("[0-9][0-9][0-9][0-9]/*.csv"), *dataset_dir.glob("*.csv")]:
         if stale.stem not in by_month:
             stale.unlink()
     for month, month_rows in by_month.items():
-        month_rows.sort(key=sort_key)
+        month_rows.sort(key=_row_order)
         columns = COLUMNS + sorted({c for r in month_rows for c in r} - set(COLUMNS))
-        path = (
-            dataset_dir / f"{month}.csv"
-            if month == "unusual-dates"
-            else dataset_dir / month[:4] / f"{month}.csv"
-        )
-        write_csv(path, columns, month_rows)
+        write_csv(partition_path(dataset_dir, month), columns, month_rows)
     return {
         "rows": len(rows),
         "months": len(by_month),

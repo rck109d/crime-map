@@ -50,7 +50,7 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
 }
 
 /** Point diameter in CSS pixels: small when zoomed out, a comfortable target up close. */
-export function pointDiameter(zoom: number): number {
+function pointDiameter(zoom: number): number {
   const stops: [number, number][] = [
     [9, 3],
     [12, 5],
@@ -93,6 +93,8 @@ export class PointsLayer implements CustomLayerInterface {
   private drawCount = 0;
   private positionsDirty = false;
   private styleDirty = false;
+  /** Rows the GPU style buffer was last sized for; -1 when it has to be (re)allocated. */
+  private styleRows = -1;
   private colors = new Float32Array(12);
   private ring: [number, number, number] = [1, 1, 1];
   visible = true;
@@ -159,6 +161,7 @@ export class PointsLayer implements CustomLayerInterface {
     // Buffers are new (first add, or re-added after a basemap change): upload again.
     this.positionsDirty = true;
     this.styleDirty = true;
+    this.styleRows = -1;
   }
 
   onRemove(_map: MapLibreMap, gl: WebGL2RenderingContext) {
@@ -180,7 +183,13 @@ export class PointsLayer implements CustomLayerInterface {
     }
     if (this.styleDirty) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.styleBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.style, gl.DYNAMIC_DRAW);
+      if (this.styleRows !== this.style.length) {
+        gl.bufferData(gl.ARRAY_BUFFER, this.style, gl.DYNAMIC_DRAW);
+        this.styleRows = this.style.length;
+      } else if (this.drawCount > 0) {
+        // Only rows [first, first + drawCount) are drawn, so only they need the new styles.
+        gl.bufferSubData(gl.ARRAY_BUFFER, this.first, this.style, this.first, this.drawCount);
+      }
       this.styleDirty = false;
     }
     if (this.drawCount === 0 || this.style.length !== rows) return;

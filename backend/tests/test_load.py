@@ -258,3 +258,27 @@ def test_gives_up_without_writing_if_source_never_settles(tmp_path, layer, serve
     del server.records[2:]
     assert run(tmp_path, layer, "--start", "2026-09-01", "--end", "2026-11-22") == 4
     assert snapshot(tmp_path) == first
+
+
+def test_save_rewrites_only_the_months_that_changed(tmp_path, monkeypatch):
+    from crimemap import store
+
+    d = tmp_path / "nibrs"
+    cols = ["ReportDate", "IncidentNumber", "Note"]
+    for month, incident in (("2026-09", "A"), ("2026-10", "B")):
+        row = {"ReportDate": f"{month}-02T10:00:00-04:00", "IncidentNumber": incident, "Note": "x"}
+        store.write_csv(store.partition_path(d, month), cols, [row])
+    archive = store.Archive.load(d)
+    archive.partitions["2026-10"] = [dict(archive.partitions["2026-10"][0], Note="edited")]
+
+    written = []
+    real_write = store.write_csv
+
+    def recording_write(path, *args):
+        written.append(path)
+        real_write(path, *args)
+
+    monkeypatch.setattr(store, "write_csv", recording_write)
+    assert archive.save() == {"2026-10": (1, 1)}
+    assert written == [store.partition_path(d, "2026-10")]
+    assert archive.save() == {}  # and nothing left to write

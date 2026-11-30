@@ -5,10 +5,13 @@ import {
   applied,
   busy,
   calendar,
+  dismissLoadFailure,
   groupsOn,
-  loadError,
+  loadStatus,
   manifest,
+  points,
   selection,
+  setRange,
   summary,
   tab,
   theme,
@@ -111,7 +114,8 @@ export function App() {
     return () => clearTimeout(timer);
   }, [selection.value]);
 
-  const failed = loadError.value;
+  const status = loadStatus.value;
+  const failed = status.phase === "failed" ? status : null;
   return (
     <div class="app" ref={appRef}>
       <MapView />
@@ -173,11 +177,22 @@ export function App() {
       <MapTools />
       {failed && (
         <div class="notice" role="alert">
-          <p>The incident data could not be loaded.</p>
-          <p class="fine">{failed}</p>
-          <button class="button" onClick={() => location.reload()}>
-            Try again
-          </button>
+          <p>{points.value ? "Those dates could not be loaded." : "The incident data could not be loaded."}</p>
+          <p class="fine">{failed.message}</p>
+          <div class="button-row">
+            <button
+              class="button"
+              onClick={() => (failed.retry ? void setRange(failed.retry) : location.reload())}
+            >
+              Try again
+            </button>
+            {/* The dates shown before are still loaded, so the map can carry on with them. */}
+            {points.value && (
+              <button class="button button-quiet" onClick={dismissLoadFailure}>
+                Keep current dates
+              </button>
+            )}
+          </div>
         </div>
       )}
       {!manifest.value && !failed && (

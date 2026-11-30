@@ -6,7 +6,9 @@ import argparse
 import os
 import sys
 import time as time_module
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -46,6 +48,15 @@ def parse_date(text: str) -> date:
         raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {text!r}") from exc
 
 
+def add_data_dir(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path(os.environ.get("CRIMEMAP_DATA_DIR", DEFAULT_DATA_DIR)),
+        help="the archive's data/ directory (default: $CRIMEMAP_DATA_DIR, else the repo's data/)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crimemap")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -66,9 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write even if the refresh would drop many archived records",
     )
-    load.add_argument(
-        "--data-dir", type=Path, default=Path(os.environ.get("CRIMEMAP_DATA_DIR", DEFAULT_DATA_DIR))
-    )
+    add_data_dir(load)
     load.add_argument("--layer-url", default=DEFAULT_LAYER_URL)
     load.add_argument(
         "--settle-seconds",
@@ -82,9 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="write a one-line description of the change (for commit messages)",
     )
     site = sub.add_parser("build-site", help="derive the web map's data files from the archive")
-    site.add_argument(
-        "--data-dir", type=Path, default=Path(os.environ.get("CRIMEMAP_DATA_DIR", DEFAULT_DATA_DIR))
-    )
+    add_data_dir(site)
     site.add_argument(
         "--out",
         type=Path,
@@ -95,9 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
         "load-historical",
         help="fetch APD's 1997-2020 layers into data/historical/ (one-off)",
     )
-    historical.add_argument(
-        "--data-dir", type=Path, default=Path(os.environ.get("CRIMEMAP_DATA_DIR", DEFAULT_DATA_DIR))
-    )
+    add_data_dir(historical)
     return parser
 
 
@@ -121,48 +126,64 @@ def main(argv: list[str] | None = None) -> int:
     return load(args)
 
 
-def load(
-    args: argparse.Namespace,
-    layer: Layer | None = None,
-    now: datetime | None = None,
-    sleep: Callable[[float], None] = time_module.sleep,
-) -> int:
-    now = now or datetime.now(ATLANTA)
-    layer = layer or Layer(args.layer_url)
-    dataset_dir = args.data_dir / DATASET
-    archive = Archive.load(dataset_dir)
+@dataclass(frozen=True)
+class Window:
+    """The report dates a run refreshes, and how to ask the source for them."""
 
+    label: str
+    start: datetime
+    end: datetime
+    # Extra query for records outside every date range (--all only).
+    unusual: str | None
+    # What to count when re-checking that the source held still.
+    count_where: str
+
+
+class UsageError(ValueError):
+    pass
+
+
+class FetchFailed(Exception):
+    def __init__(self, exit_code: int):
+        super().__init__(exit_code)
+        self.exit_code = exit_code
+
+
+def refresh_window(args: argparse.Namespace, now: datetime) -> Window:
     if args.all:
         if args.start or args.end:
-            print("--all cannot be combined with --start/--end", file=sys.stderr)
-            return 2
+            raise UsageError("--all cannot be combined with --start/--end")
         start, end = SANE_EARLIEST, now + timedelta(days=2)
-        label = "all records"
         unusual = (
             f"ReportDate IS NULL OR ReportDate < {utc_literal(start)} "
             f"OR ReportDate >= {utc_literal(end)}"
         )
-        count_where = "1=1"
-        before = len(archive.all_rows())
-    else:
-        end_day = args.end or now.date()
-        start_day = args.start or (end_day - timedelta(days=args.days - 1))
-        if start_day > end_day:
-            print("--start is after --end", file=sys.stderr)
-            return 2
-        start, end = local_midnight(start_day), local_midnight(end_day + timedelta(days=1))
-        label = f"{start_day} .. {end_day}"
-        unusual = None
-        count_where = range_where(start, end)
-        before = archive.rows_in_window(start, end)
+        return Window("all records", start, end, unusual, "1=1")
+    end_day = args.end or now.date()
+    start_day = args.start or (end_day - timedelta(days=args.days - 1))
+    if start_day > end_day:
+        raise UsageError("--start is after --end")
+    start, end = local_midnight(start_day), local_midnight(end_day + timedelta(days=1))
+    return Window(f"{start_day} .. {end_day}", start, end, None, range_where(start, end))
+
+
+def fetch_stable(
+    layer: Layer,
+    window: Window,
+    before: int,
+    *,
+    force: bool,
+    settle_seconds: int,
+    sleep: Callable[[float], None],
+) -> list[dict]:
+    """Fetch until one fetch is complete and consistent; raise FetchFailed if none is."""
 
     def fetch() -> list[dict]:
-        raw = layer.query_range(start, end)
-        if unusual:
-            raw += layer.query_all(unusual)
+        raw = layer.query_range(window.start, window.end)
+        if window.unusual:
+            raw += layer.query_all(window.unusual)
         return raw
 
-    print(f"Fetching {label} from {layer.url}", file=sys.stderr)
     raw: list[dict] = []
     failure = EXIT_UNSTABLE
     for attempt in range(1, FETCH_ATTEMPTS + 1):
@@ -170,8 +191,8 @@ def load(
         layer.versions.clear()
         try:
             raw = fetch()
-            sleep(args.settle_seconds)
-            recount = layer.count(count_where)
+            sleep(settle_seconds)
+            recount = layer.count(window.count_where)
         except ArcGISError as exc:
             problem, failure = str(exc), EXIT_UNSTABLE
         else:
@@ -181,14 +202,14 @@ def load(
             elif recount != len(raw):
                 problem = f"fetched {len(raw)} records but the source now reports {recount}"
                 failure = EXIT_UNSTABLE
-            elif before >= 200 and len(raw) < before * SHRINK_LIMIT and not args.force:
+            elif before >= 200 and len(raw) < before * SHRINK_LIMIT and not force:
                 problem = (
                     f"the source has {len(raw)} records where the archive has {before}; "
                     "it looks incomplete"
                 )
                 failure = EXIT_SHRINK
         if problem is None:
-            break
+            return raw
         print(f"Attempt {attempt}/{FETCH_ATTEMPTS}: {problem}", file=sys.stderr)
         if attempt == FETCH_ATTEMPTS:
             if failure == EXIT_SHRINK:
@@ -199,8 +220,43 @@ def load(
                 )
             else:
                 print("The source never settled; nothing was written.", file=sys.stderr)
-            return failure
+            raise FetchFailed(failure)
         sleep(RETRY_WAIT_SECONDS)
+    raise AssertionError("unreachable")
+
+
+def load(
+    args: argparse.Namespace,
+    layer: Layer | None = None,
+    now: datetime | None = None,
+    sleep: Callable[[float], None] = time_module.sleep,
+) -> int:
+    now = now or datetime.now(ATLANTA)
+    layer = layer or Layer(args.layer_url)
+    dataset_dir = args.data_dir / DATASET
+    archive = Archive.load(dataset_dir)
+    try:
+        window = refresh_window(args, now)
+    except UsageError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if args.all:
+        before = len(archive.all_rows())
+    else:
+        before = archive.rows_in_window(window.start, window.end)
+
+    print(f"Fetching {window.label} from {layer.url}", file=sys.stderr)
+    try:
+        raw = fetch_stable(
+            layer,
+            window,
+            before,
+            force=args.force,
+            settle_seconds=args.settle_seconds,
+            sleep=sleep,
+        )
+    except FetchFailed as exc:
+        return exc.exit_code
 
     field_types = layer.field_types
     fresh = [normalize(attrs, field_types) for attrs in raw]
@@ -212,7 +268,7 @@ def load(
     if args.all:
         replaced = archive.replace_all(fresh, now)
     else:
-        replaced = archive.replace_window(fresh, start, end, now)
+        replaced = archive.replace_window(fresh, window.start, window.end, now)
     # Before the archive is rewritten, keep every row APD removed or edited.
     # The log is written first: after a crash a re-run may log a row twice,
     # which is recoverable, but it can never lose one.
@@ -221,15 +277,24 @@ def load(
     logged = changelog.append_changes(args.data_dir / changelog.DATASET, entries, old_columns, now)
     changes = archive.save()
     write_source_snapshot(dataset_dir, layer.url, layer.fields)
+    report(window.label, changes, entries, logged, args.summary_file)
+    return 0
 
+
+def report(
+    label: str,
+    changes: dict[str, tuple[int, int]],
+    entries: list[changelog.Entry],
+    logged: int,
+    summary_file: Path | None,
+) -> None:
+    """Describe a refresh on stdout, in the summary file, and in the Actions step summary."""
     added = sum(a for a, _ in changes.values())
     removed = sum(r for _, r in changes.values())
     summary = (
         f"Refresh NIBRS incidents, {label}: {len(changes)} files changed, +{added} -{removed} rows"
     )
-    kinds: dict[str, int] = {}
-    for kind, _, _ in entries:
-        kinds[kind] = kinds.get(kind, 0) + 1
+    kinds = Counter(kind for kind, _, _ in entries)
     if logged:
         summary += f"; {logged} prior versions logged"
     print(summary)
@@ -237,8 +302,8 @@ def load(
         print(f"  logged {kind}: {n}")
     for part, (a, r) in sorted(changes.items()):
         print(f"  {part}: +{a} -{r}")
-    if args.summary_file:
-        args.summary_file.write_text(summary + "\n", encoding="utf-8")
+    if summary_file:
+        summary_file.write_text(summary + "\n", encoding="utf-8")
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as fh:
@@ -249,7 +314,6 @@ def load(
                 fh.write("\n| Logged to nibrs-changes | Rows |\n|---|---|\n")
                 for kind, n in sorted(kinds.items()):
                     fh.write(f"| {kind} | {n} |\n")
-    return 0
 
 
 if __name__ == "__main__":

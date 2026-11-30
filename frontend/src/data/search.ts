@@ -21,6 +21,46 @@ export interface SearchIndex {
   crossings: [string, number, number, number, number][];
 }
 
+/**
+ * search.json as written (backend/src/crimemap/search_index.py): column by
+ * column, with house numbers and positions as differences from the entry
+ * before, which compresses smaller. decodeSearchIndex rebuilds the rows.
+ */
+export interface StoredSearchIndex {
+  version: number;
+  streets: { n: string; c: number; h: number[]; x: number[]; y: number[]; k: number[]; i: number[] }[];
+  crossings: { t: string[]; x: number[]; y: number[]; k: number[]; i: number[] };
+}
+
+const SEARCH_FORMAT = 2;
+
+export function decodeSearchIndex(stored: StoredSearchIndex): SearchIndex {
+  if (stored.version !== SEARCH_FORMAT) {
+    // Most likely an older copy of this page reading newer data: reloading fixes it.
+    throw new Error(`The search index is a different format (${stored.version}). Reload to update.`);
+  }
+  const streets = stored.streets.map(({ n, c, h, x, y, k, i }) => {
+    const a = new Array<number>(h.length * STRIDE);
+    let number = 0;
+    let px = 0;
+    let py = 0;
+    for (let j = 0; j < h.length; j++) {
+      number += h[j];
+      px += x[j];
+      py += y[j];
+      a[j * STRIDE] = number;
+      a[j * STRIDE + 1] = px;
+      a[j * STRIDE + 2] = py;
+      a[j * STRIDE + 3] = k[j];
+      a[j * STRIDE + 4] = i[j];
+    }
+    return { n, c, a };
+  });
+  const { t, x, y, k, i } = stored.crossings;
+  const crossings = t.map((text, j) => [text, x[j], y[j], k[j], i[j]] as [string, number, number, number, number]);
+  return { streets, crossings };
+}
+
 export interface AreaLists {
   nhoods: string[];
   npus: string[];
