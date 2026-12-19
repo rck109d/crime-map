@@ -1,4 +1,4 @@
-# Weekly version bumps, one grouped pull request per ecosystem. Third-party
+# Monthly version bumps, one grouped pull request per ecosystem. Third-party
 # actions are pinned to a commit hash; Dependabot moves the hash and the
 # version comment beside it together.
 version: 2
@@ -6,7 +6,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions:
         patterns: ["*"]
@@ -14,7 +14,7 @@ updates:
   - package-ecosystem: npm
     directory: /frontend
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       frontend:
         patterns: ["*"]
@@ -22,7 +22,7 @@ updates:
   - package-ecosystem: uv
     directory: /backend
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       backend:
         patterns: ["*"]
